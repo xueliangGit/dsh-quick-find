@@ -73,6 +73,7 @@ window.__ModuleLoader__.load({
         'go-load': '加载到 #{seq} 附近',
         'load-loading': '加载中…',
         'load-stalled': '该位置已不在可加载范围',
+        'load-no-window': '读不到会话窗口，无法确认这条历史的位置',
         'load-head': '已到最早的历史，无法再加载',
         'load-slow': '历史加载较慢，仍在进行…',
         'load-at-head': '已到最早',
@@ -116,6 +117,7 @@ window.__ModuleLoader__.load({
         'go-load': 'Load around #{seq}',
         'load-loading': 'Loading…',
         'load-stalled': 'That position is no longer reachable',
+        'load-no-window': 'Cannot read the session window, so that position is unconfirmed',
         'load-head': 'Already at the start of history',
         'load-slow': 'History is still loading…',
         'load-at-head': 'At start',
@@ -419,10 +421,12 @@ window.__ModuleLoader__.load({
     function locateAction(seq, window) {
       if (typeof seq !== 'number' || Number.isFinite(seq) === false) return 'unknown';
       if (window === null || window === undefined) return 'unknown';
-      if (typeof window.from !== 'number' || typeof window.to !== 'number') return 'unknown';
-      if (seq >= window.from && seq <= window.to) return 'inside';
-      if (seq > window.to) return 'after';
-      return window.hasMore === false ? 'head' : 'load';
+      // 只需要下界就能判"要不要补历史"：上界读不到时按"在窗口内"处理，
+      // 这样宿主的 eventSource 快照形状变了也不会把点击变成静默 no-op。
+      if (typeof window.from !== 'number') return 'unknown';
+      if (seq < window.from) return window.hasMore === false ? 'head' : 'load';
+      if (typeof window.to === 'number' && seq > window.to) return 'after';
+      return 'inside';
     }
 
     /**
@@ -1185,7 +1189,7 @@ window.__ModuleLoader__.load({
        * 补历史并复检。不自动触发：只有点行才会走到这里。
        * 800ms 没结果只恢复按钮可点 + 提示，真实加载继续，落地后覆盖提示。
        */
-      const startLoad = (seq) => {
+      const startLoad = (seq, options = {}) => {
         const current = loadRef.current;
         if (current.promise !== null) {
           // 已有一次加载在飞：同一个目标复用，不同目标排在它后面，不叠请求
@@ -1204,7 +1208,8 @@ window.__ModuleLoader__.load({
           window.clearTimeout(watchdog);
           if (loadRef.current.promise === promise) loadRef.current = { seq: null, promise: null };
           if (verdict === 'stalled') {
-            setLoadState({ seq, status: 'stalled' });
+            // 窗口本身读不到时，"一点没动"不能怪宿主的加载范围，得说清是看不见窗口
+            setLoadState({ seq, status: options.unverifiable === true ? 'no-window' : 'stalled' });
           } else {
             setLoadState({ seq, status: 'done' });
             // 补进来的历史要重新参与已渲染层检索，否则"加载并高亮"只剩滚动
@@ -1261,13 +1266,17 @@ window.__ModuleLoader__.load({
         setActiveSeq(seq);
         // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
         targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
-        const action = locateAction(seq, readWindow());
+        const window = readWindow();
+        const action = locateAction(seq, window);
         if (action === 'head') {
           setLoadState({ seq, status: 'head' });
           return;
         }
-        if (action === 'load') {
-          startLoad(seq);
+        if (action === 'load' || action === 'unknown') {
+          // 窗口读不到（宿主的快照形状变化等）也要试一次：`loadThrough` 对
+          // "已在窗口内"是幂等的，静默不动才是最糟的结果。
+          if (action === 'unknown') console.info('dsh-quick-find: session window unreadable', { seq, window });
+          startLoad(seq, { unverifiable: action === 'unknown' });
           return;
         }
         // 已在窗口内（或比窗口新 / 窗口未知）：不补历史，只重跑一次已渲染层检索
@@ -1292,13 +1301,15 @@ window.__ModuleLoader__.load({
       const loadHint =
         loadState.status === 'stalled'
           ? t('load-stalled')
-          : loadState.status === 'head'
-            ? t('load-head')
-            : loadState.status === 'slow'
-              ? t('load-slow')
-              : loadState.status === 'nav-failed'
-                ? t('nav-failed')
-                : null;
+          : loadState.status === 'no-window'
+            ? t('load-no-window')
+            : loadState.status === 'head'
+              ? t('load-head')
+              : loadState.status === 'slow'
+                ? t('load-slow')
+                : loadState.status === 'nav-failed'
+                  ? t('nav-failed')
+                  : null;
       const hint = loadHint !== null ? loadHint : localHint;
 
       const style = {
@@ -1646,11 +1657,16 @@ window.__ModuleLoader__.load({
           const binding = sessions?.binding?.(sessionId);
           const window = windowFromSnapshot(binding?.eventSource?.getSnapshot?.());
           const state = binding?.session?.getSnapshot?.() ?? null;
+          // 下界优先取 session.baseSeq：它是"当前窗口里最老那条"的权威来源，
+          // 而且不依赖 eventSource 快照的具体形状（那边取不到时窗口会变成未知，
+          // 点击就退化成静默 no-op —— 这是线上实际踩到的坑）。
+          const session = binding?.session ?? null;
+          const baseSeq = typeof session?.baseSeq === 'number' ? session.baseSeq : null;
           return {
-            from: window.from,
+            from: baseSeq === null ? window.from : baseSeq,
             to: window.to,
-            hasMore: state?.hasMore === false ? false : window.hasMore,
-            busy: state?.loadingOlder === true,
+            hasMore: session?.hasMore === false ? false : window.hasMore,
+            busy: session?.loadingOlder === true || state?.loadingOlder === true,
           };
         } catch (error) {
           return fallback;

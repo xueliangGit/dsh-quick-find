@@ -48,6 +48,16 @@ test('定位：比窗口老且还有更早的页 → 可加载', async () => {
   assert.equal(locateAction(9, { from: 10, to: 20, hasMore: true }), 'load')
 })
 
+test('定位：上界读不到（to=null）时仍按下界判断，不退化成"窗口未知"', async () => {
+  const { locateAction } = await loadClient()
+  // 只有 baseSeq 可用：比它老 → 要加载；比它新 → 当作在窗口内
+  assert.equal(locateAction(9, { from: 10, to: null, hasMore: true }), 'load')
+  assert.equal(locateAction(12, { from: 10, to: null, hasMore: true }), 'inside')
+  assert.equal(locateAction(9, { from: 10, to: null, hasMore: false }), 'head')
+  // 连下界都没有：只能诚实报 unknown，由调用方降级（试一次 load + 提示）
+  assert.equal(locateAction(9, { from: null, to: null, hasMore: true }), 'unknown')
+})
+
 test('定位：比窗口老但已到日志头 → 到顶了', async () => {
   const { locateAction } = await loadClient()
   assert.equal(locateAction(9, { from: 10, to: 20, hasMore: false }), 'head')
