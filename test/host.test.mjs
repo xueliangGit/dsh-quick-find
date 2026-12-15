@@ -155,3 +155,25 @@ test('整词 + ordinal：只数整词命中', async () => {
     [2, 2, 1],
   ])
 })
+
+test('fromSeq：下标按窗口下界重新起算，窗口之前的条目不给下标', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: 'AA AA', time: 1 },
+    { seq: 3, type: 'user/message', surface: 'current', text: 'AA', time: 2 },
+    { seq: 5, type: 'user/message', surface: 'current', text: 'AA AA AA', time: 3 },
+  ]
+  const handler = createEventsHandler(() => fakeSessionQuery(docs))
+  const response = await handler(new Request('http://local/api/dsh-quick-find/events', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's-1', query: 'AA', fromSeq: 3 }),
+  }))
+  const payload = await response.json()
+  // seq1 在窗口之前 → 无下标；窗口内从 0 起算：seq3 = 0，seq5 = 1
+  assert.deepEqual(payload.items.map((item) => [item.seq, item.ordinal]), [
+    [1, null],
+    [3, 0],
+    [5, 1],
+  ])
+  assert.equal(payload.total, 4)
+  assert.equal(payload.fromSeq, 3)
+})

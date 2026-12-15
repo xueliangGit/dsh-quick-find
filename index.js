@@ -116,6 +116,10 @@ export function createEventsHandler(getSessionQuery) {
     const caseSensitive = body?.caseSensitive === true
     const requested = Number(body?.limit)
     const limit = Number.isFinite(requested) ? Math.max(1, Math.min(MAX_LIMIT, Math.floor(requested))) : 50
+    // 界面传上来的"当前已加载窗口下界"。ordinal 必须按窗口起点算，否则
+    // 它会是一个全会话的下标，而界面只有窗口内那几十处 range —— 下标永远越界。
+    const rawFrom = Number(body?.fromSeq)
+    const fromSeq = Number.isFinite(rawFrom) ? Math.max(0, Math.floor(rawFrom)) : 0
 
     const sessionQuery = getSessionQuery()
     if (sessionQuery === undefined || sessionQuery === null || typeof sessionQuery.filterEvents !== 'function') {
@@ -147,16 +151,20 @@ export function createEventsHandler(getSessionQuery) {
       hits.push({ seq: doc.seq, role: roleOf(doc.type), snippet: buildSnippet(text, pattern), occurrences: scan.count })
     }
     hits.sort((left, right) => left.seq - right.seq)
-    // ordinal = 这条事件之前累计了多少处命中：界面按它直接点到"第几处"。
+    // ordinal = 窗口内这条事件之前累计了多少处命中：界面按它直接点到"第几处"。
     let cursor = 0
     for (const hit of hits) {
+      if (hit.seq < fromSeq) {
+        hit.ordinal = null
+        continue
+      }
       hit.ordinal = cursor
       cursor += hit.occurrences
     }
     const items = hits.slice(0, limit)
     const hasMore = hits.length > limit
 
-    return json({ ok: true, items, hasMore, total: cursor, elapsedMs: Date.now() - startedAt })
+    return json({ ok: true, items, hasMore, total: cursor, fromSeq, elapsedMs: Date.now() - startedAt })
   }
 }
 

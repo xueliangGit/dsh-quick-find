@@ -695,7 +695,7 @@ window.__ModuleLoader__.load({
      * @returns `{ status, hits, hasMore, elapsedMs }`，失败时 `status: 'failed'`。
      */
     function useEventSearch(options) {
-      const { sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef } = options;
+      const { sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef, fromSeq } = options;
       const [state, setState] = React.useState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
       React.useEffect(() => {
         if (!open || typeof sessionId !== 'string' || sessionId === '' || query.trim().length < 2) {
@@ -725,7 +725,15 @@ window.__ModuleLoader__.load({
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               // caseSensitive 缺省即 false，老宿主读到未知字段也不会出错
-              body: JSON.stringify({ sessionId, query, includeTools, wholeWord: wholeWord === true, caseSensitive: caseSensitive === true }),
+              // fromSeq：界面只有"当前窗口"里的那些 range，宿主要按窗口下界累计下标
+              body: JSON.stringify({
+                sessionId,
+                query,
+                includeTools,
+                wholeWord: wholeWord === true,
+                caseSensitive: caseSensitive === true,
+                fromSeq: typeof fromSeq === 'number' ? fromSeq : 0,
+              }),
               signal: controller.signal,
             })
               .then((response) => {
@@ -765,7 +773,7 @@ window.__ModuleLoader__.load({
           if (watchdog !== null) window.clearTimeout(watchdog);
           controller.abort();
         };
-      }, [sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick]);
+      }, [sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, fromSeq]);
       return state;
     }
 
@@ -789,6 +797,8 @@ window.__ModuleLoader__.load({
       const [activeSeq, setActiveSeq] = React.useState(null);
       const [manualTick, setManualTick] = React.useState(0);
       const [reloadTick, setReloadTick] = React.useState(0);
+      // 已加载窗口的下界：历史请求要带上它，宿主才能给出"窗口内第几处"的下标
+      const [windowFrom, setWindowFrom] = React.useState(null);
       const [others, setOthers] = React.useState([]);
       const [loadState, setLoadState] = React.useState({ seq: null, status: 'idle' });
 
@@ -1004,6 +1014,7 @@ window.__ModuleLoader__.load({
         autoGlobal: prefs.autoGlobal,
         manualTick,
         urgentRef,
+        fromSeq: windowFrom,
       });
 
       /**
@@ -1031,6 +1042,20 @@ window.__ModuleLoader__.load({
           return undefined;
         }
       };
+
+      // 窗口下界会随"补历史 / 切会话 / 词变了重渲染"而移动，历史请求带的
+      // `fromSeq` 必须跟着走，否则宿主算出的下标与界面 range 对不上。
+      React.useEffect(() => {
+        if (!open) return undefined;
+        const sync = () => {
+          const next = readWindow().from;
+          setWindowFrom((prev) => (prev === next ? prev : next));
+        };
+        sync();
+        // 补历史落地后宿主还会再挂一批节点，晚一拍再对一次
+        const timer = window.setTimeout(sync, 400);
+        return () => window.clearTimeout(timer);
+      }, [open, sessionId, reloadTick, loadState.status]);
 
       // 换词或换会话后，上一条定位提示（到顶/卡住/切会话失败）不再成立
       React.useEffect(() => {
