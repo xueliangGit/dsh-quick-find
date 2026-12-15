@@ -1,8 +1,11 @@
 {
   "name": "dsh-quick-find",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "In-conversation find bar for DeepSeek Harness: press ⌘F inside a session to locate text you or the model said earlier — pure DOM matching, no model calls, no token cost.",
   "type": "module",
+  "engines": {
+    "dsh": ">=0.3.0-rc.1 <0.4.0-0"
+  },
   "license": "MIT",
   "author": "xueliangGit",
   "homepage": "https://github.com/xueliangGit/dsh-quick-find#readme",
@@ -35,7 +38,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check client.js && node --check index.js",
+    "check": "node --check client.js && node --check index.js && node --test \"test/*.test.mjs\"",
+    "test": "node --test \"test/*.test.mjs\"",
     "prepublishOnly": "npm run check"
   },
   "dsh": {

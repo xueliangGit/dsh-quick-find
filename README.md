@@ -18,7 +18,17 @@
 - `Enter` 下一个，`Shift+Enter` / `↑` 上一个，`↓` 下一个，命中处自动滚到视野中间
 - 走 DSH 原生快捷键系统：**设置 → 快捷键** 里能看到并改键
 - 跟随明暗主题与界面语言（中文 / English）
-- 零配置、零构建、无 host 侧逻辑：一个 `client.js` 就是全部实现
+- 零配置、零构建：`client.js` 是全部界面逻辑，`index.js` 只加一条本地 HTTP 路由
+
+### 0.2.0：全能搜索（零 token）
+
+- **双速**：先毫秒级搜界面上已渲染的内容；停 180ms 后自动补齐本会话全历史（事件级，带 `#seq`）。
+- **可关**：齿轮里关掉"自动搜历史"后，只有 `⌘Enter` 才发请求。
+- **其他会话**：同一列表里给出会话级命中，点击切过去并带上查询词。
+- **匹配**：字面量 / 整词 / 正则三档；正则语法错误就地提示，不退化成崩溃。
+- **不变**：全程不调模型、不走 agent 工具，只有一次本地 HTTP 请求。
+
+> 历史检索走宿主的会话事件检索，只覆盖用户/助手消息与工具输出的文本；思考过程（reasoning）、图片与附件搜不到。开启正则时全局层暂停，只搜已渲染内容。
 
 ---
 
@@ -34,22 +44,22 @@ DSH 生态里已经有不少查找类插件，按各自的 README / npm 描述�
 
 | 包 | 搜索范围 | 形态 | 特点 |
 |---|---|---|---|
-| **dsh-quick-find**（本包） | 当前会话，**已渲染**的部分 | ⌘F 找条 | 纯 DOM、零配置、零 token |
+| **dsh-quick-find**（本包） | 当前会话**已渲染 + 全历史**（0.2.0 起），并给其他会话的会话级命中 | ⌘F 找条 | 已渲染层纯 DOM，历史层一条本地路由；零配置、零 token |
 | `dsh-session-find`（fomalhaut1998） | 当前会话，已加载的部分 | ⌘F 找条 | 正则 / 大小写 / 整词、来源标签、按轮分组 |
 | `dsh-find`（iamwaller） | 当前会话，**完整历史**（含未加载） | 找条 + host 搜索路由 | 走 `sessionQuery.filterEvents`，未加载轮次按需 `loadThrough`；按块拼接文本，被标签拆开的短语也能命中 |
 | `dsh-find-bar`（secyborg）、`dsh-chat-find`（yangdw2024） | 当前对话 | 浏览器式找条 | — |
 | `dsh-session-search`（drscrewdriver） | **跨会话**：dsh + Codex / Claude Code / pi / OpenCode | agent 工具 | 只读扫描原始会话文件，不建索引库；`engines.dsh` 只声明到 `0.2.1-rc.1` |
 | DSH 内置会话搜索（`@deepseek-ai/dsh-experimental-session-search`） | **跨会话** | agent 工具 + 会话面板 | host 侧索引，按需检索 |
 
-一句话读表：**跨会话**目前只有内置会话搜索和 `dsh-session-search`，两者都是 agent 工具式（要模型参与、按次耗时代价）；**会话内⌘F**这一类插件的目标都不是跨会话，差别在于"看得多宽"（已渲染 / 已加载 / 完整历史）和"能不能用正则"。
+一句话读表：**跨会话**目前只有内置会话搜索和 `dsh-session-search`，两者都是 agent 工具式（要模型参与、按次耗时代价）；**会话内⌘F**这一类插件主打的仍是在当前会话里定位，差别在于"看得多宽"（已渲染 / 已加载 / 完整历史）和"能不能用正则"；0.2.0 的"其他会话"只是顺带给出会话级入口，不是完整的跨会话检索。
 
-本包刻意选最窄的一格：只有已渲染内容、只做子串匹配、不引入 host 逻辑、不加选项面板、不重写对话 DOM。代价是功能少（见文末限制），收益是不挑版本、不拖慢渲染、按键即出结果。
+0.2.0 把"看得多宽"这格往前挪了一步：已渲染层仍是纯 DOM 的子串匹配（按键即出结果、不等网络），全历史与其他会话的会话级命中交给 host 的一次检索。仍然不重写对话 DOM、不建索引、不落盘、不调模型。
 
-**如果你需要正则、整词、未加载的老轮次**，`dsh-session-find` 或 `dsh-find` 更合适，直接装它们。
+**如果你需要跨节点短语、命中列表侧栏、或按块拼接的完整语义**，`dsh-find` 或 `dsh-session-find` 更合适，直接装它们。
 
 ## 安装
 
-要求 DSH `0.3.x`（在 `0.3.0-rc.1` 上开发与验证），桌面端或 Web 端（`platform: web`）。
+要求 DSH `0.3.x`（在 `0.3.0-rc.1` 上开发与验证；`engines.dsh` 声明为 `>=0.3.0-rc.1 <0.4.0-0`），桌面端或 Web 端（`platform: web`）。
 
 ### 方式 A：从 npm 装（推荐）
 
@@ -63,7 +73,7 @@ DSH 生态里已经有不少查找类插件，按各自的 README / npm 描述�
 plugin_manager(action="install_bundle", target="dsh-quick-find")
 ```
 
-想锁定版本就写 `dsh-quick-find@0.1.0`。装完 `application: "applied"` 即生效；页面已打开的话刷新一次窗口（⌘R）最稳。
+想锁定版本就写 `dsh-quick-find@0.2.0`。装完 `application: "applied"` 即生效；页面已打开的话刷新一次窗口（⌘R）最稳。
 
 ### 方式 B：手写 profile 配置
 
@@ -139,14 +149,16 @@ client.js  ──  window.__ModuleLoader__.load({ id, factory })
 5. 用 **CSS Custom Highlight API** 上色：`::highlight(dsh-quick-find)`、`::highlight(dsh-quick-find-active)`
 6. 跳转时用 `range.getBoundingClientRect()` 相对滚动容器算 `scrollTop`，把命中放到视野中间
 
-不依赖 `scrollIntoView`（不会牵动整页），不修改对话 DOM（不干扰 React 渲染），不需要 host 侧能力（不用 session-query，也不消耗 token）。
+不依赖 `scrollIntoView`（不会牵动整页），不修改对话 DOM（不干扰 React 渲染）。
+
+历史层只多一条本地 HTTP 路由：`client.js` POST `/api/dsh-quick-find/events`，`index.js` 把它转调宿主的 `sessionQuery.filterEvents`，拿回带 `seq` 的事件文本与片段。没有索引、没有存储、不调模型，也就不产生 token。
 
 ## 限制（已知，且是设计取舍）
 
-1. **只搜已加载的内容。** 会话是虚拟列表，未滚动到的老轮次不在 DOM 里。想在很早的地方找，先往上滚一段让它加载出来再搜。
-2. **文本匹配，不是序号跳转。** 对话 DOM 上没有 `data-seq` 之类钩子，插件无法"跳到第 N 轮"，只能"跳到第 N 个匹配"。
-3. **不支持正则 / 整词 / 区分大小写。** 需要就去用 `dsh-session-find`；或改 `collectMatches()` 里的匹配器自己加。
-4. **跨节点的短语搜不到。** 按单个文本节点匹配，被标签拆开的连续文字（例如句中夹了行内代码）匹配不到整句。
+1. **已渲染层只搜已加载的内容。** 会话是虚拟列表，未滚动到的老轮次不在 DOM 里。历史层能补上本会话全历史的文本命中，但高亮仍要等那个轮次被加载进 DOM —— 窗口外的命中先给"加载到 N 附近"的入口。
+2. **已渲染层是文本匹配，不是序号跳转。** 对话 DOM 上没有 `data-seq` 之类钩子，这一层只能"跳到第 N 个匹配"；历史层给出的 `#seq` 用于提示位置，不保证能滚过去。
+3. **正则只在已渲染层生效。** 历史层借宿主过滤器，只支持字面量与整词；开正则时全局层暂停（不报错、不崩）。整词在历史层由 `index.js` 自己补词边界校验。
+4. **跨节点的短语搜不到（已渲染层）。** 按单个文本节点匹配，被标签拆开的连续文字（例如句中夹了行内代码）匹配不到整句。
 5. **命中上限 2000 处**，超出时提示"只搜索界面里已加载的内容"，防止超大会话卡顿。
 6. **需要 Chromium 105+**（CSS Custom Highlight API）。Electron 桌面端满足。
 7. 内容异步加载（滚动插入新消息）不会自动重跑搜索，改一下查询词即可。
@@ -157,8 +169,8 @@ client.js  ──  window.__ModuleLoader__.load({ id, factory })
 dsh-quick-find/
 ├── package.json        # name / exports / dsh.client / publishConfig
 ├── cordis.patch.yml    # bundle 插入的插件行
-├── index.js            # host half：空 apply（bundle 需要一个 host 行）
-├── client.js           # client half：全部实现（约 630 行，无构建步骤）
+├── index.js            # host half：一条本地路由，转调 sessionQuery.filterEvents
+├── client.js           # client half：全部界面逻辑（约 1470 行，无构建步骤）
 ├── README.md
 ├── CHANGELOG.md
 └── LICENSE
@@ -199,7 +211,8 @@ npm publish          # prepublishOnly 会先跑 node --check
 
 ## Roadmap
 
-- [ ] 正则 / 整词 / 区分大小写开关（可选，默认关闭，保持轻量）
+- [x] 正则 / 整词开关（0.2.0，默认关闭，保持轻量）
+- [ ] 区分大小写开关
 - [ ] 跨节点短语匹配
 - [ ] 命中列表侧栏
 - [ ] 未加载内容按需搜索（需 host 索引配合，会引入延迟，可能保持不做）
@@ -214,6 +227,6 @@ npm publish          # prepublishOnly 会先跑 node --check
 
 ## English TL;DR
 
-An in-session find bar for DeepSeek Harness. Press `⌘F` (or `Ctrl+F`) inside a session, type, and jump between matches. Matching runs entirely in the page — no model call, no round trip, no token cost. Highlights use the CSS Custom Highlight API; navigation scrolls the conversation container directly without touching React's DOM.
+An in-session find bar for DeepSeek Harness. Press `⌘F` (or `Ctrl+F`) inside a session, type, and jump between matches. 0.2.0 adds a second, slower layer: after 180 ms it also queries the session's full event history through one local HTTP route, so hits that were never rendered show up with their `#seq`, plus session-level hits from other sessions. Matching never calls a model and never touches an agent tool. Highlights use the CSS Custom Highlight API; navigation scrolls the conversation container directly without touching React's DOM.
 
-Install as a DSH bundle: `plugin_manager install_bundle dsh-quick-find`, or add the row to your profile's `cordis.patch.yml`. Requires DSH `0.3.x`. Known limit: it only sees content the chat already rendered — scroll up to load older turns before searching them. Needs a heavier search (regex, whole word, full history)? Use `dsh-session-find` or `dsh-find` instead. MIT licensed.
+Install as a DSH bundle: `plugin_manager install_bundle dsh-quick-find`, or add the row to your profile's `cordis.patch.yml`. Requires DSH `0.3.x`. Known limits: history search covers user/assistant message text and tool output only — reasoning, images and attachments are not searchable, and regex applies to the rendered layer only (the history layer pauses while regex is on). MIT licensed.
