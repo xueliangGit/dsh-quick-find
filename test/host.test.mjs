@@ -76,3 +76,26 @@ test('wholeWord: true 时 concatenate 不命中、` cat ` 命中', async () => {
   const payload = await response.json()
   assert.deepEqual(payload.items.map((item) => item.seq), [2])
 })
+
+test('caseSensitive 下推：只认大小写完全一致的文本', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: '帮我查下 Error 在哪', time: 1 },
+    { seq: 2, type: 'assistant/message', surface: 'current', text: '这里有个 error', time: 2 },
+    { seq: 3, type: 'user/message', surface: 'current', text: '再确认一下 error 的来源', time: 3 },
+  ]
+  const run = async (body) => {
+    const handler = createEventsHandler(() => fakeSessionQuery(docs))
+    const response = await handler(new Request('http://local/api/dsh-quick-find/events', {
+      method: 'POST',
+      body: JSON.stringify({ sessionId: 's-1', query: 'error', ...body }),
+    }))
+    return (await response.json()).items.map((item) => item.seq)
+  }
+  // 缺省（不区分大小写）：三条都命中，老行为不变
+  assert.deepEqual(await run({}), [1, 2, 3])
+  // 区分大小写：只留小写 error
+  assert.deepEqual(await run({ caseSensitive: true }), [2, 3])
+  // 整词也吃同一个 flag
+  assert.deepEqual(await run({ caseSensitive: true, wholeWord: true }), [2, 3])
+  assert.deepEqual(await run({ caseSensitive: false }), [1, 2, 3])
+})

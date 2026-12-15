@@ -26,10 +26,15 @@ function fail(code, message, status = 400) {
   return json({ ok: false, error: { code, message } }, status)
 }
 
-/** 把查询串编译成和宿主过滤器同款的"空白宽松"字面量正则。 */
-function compilePattern(query) {
+/**
+ * 把查询串编译成和宿主过滤器同款的"空白宽松"字面量正则。
+ * @param query - 已 trim 的查询串。
+ * @param caseSensitive - 是否区分大小写；false（缺省）时带 `i`，与 0.2.0 行为一致。
+ * @returns 不带 `g` 的正则。
+ */
+function compilePattern(query, caseSensitive = false) {
   const escaped = query.split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-  return new RegExp(escaped.join('\\s+'), 'i')
+  return new RegExp(escaped.join('\\s+'), caseSensitive ? '' : 'i')
 }
 
 /**
@@ -38,10 +43,11 @@ function compilePattern(query) {
  * 一段文本里第一个命中可能落在词中间，所以往后继续找，别一票否决整条事件。
  * @param text - 事件文本。
  * @param pattern - 已编译的查询正则（不带 g）。
+ * @param caseSensitive - 是否区分大小写；决定扫描正则带不带 `i`。
  * @returns 是否存在一处整词命中。
  */
-function matchesWholeWord(text, pattern) {
-  const scanner = new RegExp(pattern.source, 'gi')
+function matchesWholeWord(text, pattern, caseSensitive = false) {
+  const scanner = new RegExp(pattern.source, caseSensitive ? 'g' : 'gi')
   let match = scanner.exec(text)
   while (match !== null) {
     const start = match.index
@@ -98,6 +104,7 @@ export function createEventsHandler(getSessionQuery) {
     }
     const includeTools = body?.includeTools === true
     const wholeWord = body?.wholeWord === true
+    const caseSensitive = body?.caseSensitive === true
     const requested = Number(body?.limit)
     const limit = Number.isFinite(requested) ? Math.max(1, Math.min(MAX_LIMIT, Math.floor(requested))) : 50
 
@@ -117,7 +124,7 @@ export function createEventsHandler(getSessionQuery) {
       return fail('dsh-quick-find/internal', String(error?.message ?? error), 500)
     }
 
-    const pattern = compilePattern(query)
+    const pattern = compilePattern(query, caseSensitive)
     const items = []
     let hasMore = false
     for (const doc of Array.isArray(docs) ? docs : []) {
@@ -126,7 +133,7 @@ export function createEventsHandler(getSessionQuery) {
       if (doc.surface !== undefined && doc.surface !== 'current') continue
       const text = typeof doc.text === 'string' ? doc.text : ''
       if (text.trim() === '') continue
-      if (wholeWord ? !matchesWholeWord(text, pattern) : !pattern.test(text)) continue
+      if (wholeWord ? !matchesWholeWord(text, pattern, caseSensitive) : !pattern.test(text)) continue
       if (!includeTools && doc.type !== 'user/message' && doc.type !== 'assistant/message') continue
       if (items.length >= limit) {
         hasMore = true

@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
     /** 跨会话待查词留给重挂载实例的消费窗口，过后清掉避免下次启动误开。 */
     const PENDING_TTL_MS = 1500;
     const WORD_CHAR = /[\p{L}\p{N}_]/u;
-    const DEFAULT_PREFS = { wholeWord: false, regex: false, includeTools: false, autoGlobal: true };
+    const DEFAULT_PREFS = { caseSensitive: false, wholeWord: false, regex: false, includeTools: false, autoGlobal: true };
 
     const DICTS = {
       zh: {
@@ -50,6 +50,7 @@ window.__ModuleLoader__.load({
         position: '{index}/{total}',
         'group-loaded': '当前界面',
         prefs: '搜索选项',
+        'case-sensitive': '区分大小写',
         whole: '整词',
         regex: '正则',
         'include-tools': '含工具输出',
@@ -85,6 +86,7 @@ window.__ModuleLoader__.load({
         position: '{index}/{total}',
         'group-loaded': 'Current view',
         prefs: 'Search options',
+        'case-sensitive': 'Match case',
         whole: 'Whole word',
         regex: 'Regex',
         'include-tools': 'Include tool output',
@@ -225,6 +227,7 @@ window.__ModuleLoader__.load({
 .dsh-find-toggles { display: flex; gap: 4px; padding: 0 2px; }
 .dsh-find-toggle { border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12)); border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary, #616161); font-size: 11px; line-height: 16px; padding: 1px 7px; cursor: pointer; }
 .dsh-find-toggle[data-on='true'] { background: var(--dsw-alias-brand-primary, #4a7dff); border-color: transparent; color: #fff; }
+.dsh-find-toggle[disabled] { opacity: .4; cursor: not-allowed; }
 `;
 
     function conversationScroller() {
@@ -283,17 +286,18 @@ window.__ModuleLoader__.load({
     /**
      * 编译查询串。
      * @param query - 用户输入。
-     * @param options - `{ wholeWord, regex }`。
+     * @param options - `{ wholeWord, regex, caseSensitive }`；`caseSensitive` 缺省为 false。
      * @returns `{ kind, error?, find(text, limit?) }`，`find` 返回 `[start, end][]`。
      */
     function compileMatcher(query, options = {}) {
       const wholeWord = options.wholeWord === true;
+      const caseSensitive = options.caseSensitive === true;
       const trimmed = query.trim();
       if (trimmed === '') return { kind: 'idle', find: () => [] };
       if (options.regex === true) {
         let pattern;
         try {
-          pattern = new RegExp(trimmed, 'giu');
+          pattern = new RegExp(trimmed, caseSensitive ? 'gu' : 'giu');
         } catch (error) {
           return { kind: 'error', error: String(error.message ?? error), find: () => [] };
         }
@@ -320,12 +324,13 @@ window.__ModuleLoader__.load({
           },
         };
       }
-      const needle = foldCase(trimmed);
+      // 区分大小写时直接用原文比，两边都不折叠；不敏感时两侧都折叠
+      const needle = caseSensitive ? trimmed : foldCase(trimmed);
       return {
         kind: 'literal',
         find(text, limit = MAX_MATCHES) {
           const hits = [];
-          const haystack = foldCase(text);
+          const haystack = caseSensitive ? text : foldCase(text);
           let from = 0;
           while (hits.length < limit) {
             const at = haystack.indexOf(needle, from);
@@ -446,11 +451,12 @@ window.__ModuleLoader__.load({
     /**
      * 把任意存储值收敛成一份合法偏好。
      * @param raw - 已 `JSON.parse` 的值，或 `null`。
-     * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
+     * @returns `{ caseSensitive, wholeWord, regex, includeTools, autoGlobal }`。
      */
     function normalizePrefs(raw) {
       if (raw === null || typeof raw !== 'object') return { ...DEFAULT_PREFS };
       return {
+        caseSensitive: raw.caseSensitive === true,
         wholeWord: raw.wholeWord === true,
         regex: raw.regex === true,
         includeTools: raw.includeTools === true,
@@ -478,7 +484,7 @@ window.__ModuleLoader__.load({
      * 把片段按命中切段，供渲染 `<mark>`。
      * @param snippet - 单行片段。
      * @param query - 用户输入。
-     * @param options - `{ wholeWord, regex }`。
+     * @param options - `{ wholeWord, regex, caseSensitive }`。
      * @returns `{ text, hit }[]`；空串返回 `[]`，无命中返回单段。
      */
     function segmentSnippet(snippet, query, options = {}) {
@@ -646,11 +652,11 @@ window.__ModuleLoader__.load({
     /**
      * 全局事件搜索：停顿 180ms 后发一次请求，输入变化即中止上一个。
      * 只在防抖回调里发请求；`manualTick` 变化（⌘Enter）时立刻发。
-     * @param options - `{ sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick, urgentRef }`。
+     * @param options - `{ sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef }`。
      * @returns `{ status, hits, hasMore, elapsedMs }`，失败时 `status: 'failed'`。
      */
     function useEventSearch(options) {
-      const { sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick, urgentRef } = options;
+      const { sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef } = options;
       const [state, setState] = React.useState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
       React.useEffect(() => {
         if (!open || typeof sessionId !== 'string' || sessionId === '' || query.trim().length < 2) {
@@ -679,7 +685,8 @@ window.__ModuleLoader__.load({
             fetch(ROUTE, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ sessionId, query, includeTools, wholeWord: wholeWord === true }),
+              // caseSensitive 缺省即 false，老宿主读到未知字段也不会出错
+              body: JSON.stringify({ sessionId, query, includeTools, wholeWord: wholeWord === true, caseSensitive: caseSensitive === true }),
               signal: controller.signal,
             })
               .then((response) => {
@@ -719,7 +726,7 @@ window.__ModuleLoader__.load({
           if (watchdog !== null) window.clearTimeout(watchdog);
           controller.abort();
         };
-      }, [sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick]);
+      }, [sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick]);
       return state;
     }
 
@@ -846,7 +853,11 @@ window.__ModuleLoader__.load({
         };
         const runSearch = () => {
           if (cancelled) return;
-          const matcher = compileMatcher(query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+          const matcher = compileMatcher(query, {
+            wholeWord: prefs.wholeWord,
+            regex: prefs.regex,
+            caseSensitive: prefs.caseSensitive,
+          });
           const root = conversationScroller();
           if (root === null) {
             rangesRef.current = [];
@@ -908,13 +919,14 @@ window.__ModuleLoader__.load({
           window.clearTimeout(timer);
           if (frame !== 0) window.cancelAnimationFrame(frame);
         };
-      }, [open, query, prefs.wholeWord, prefs.regex, reloadTick]);
+      }, [open, query, prefs.wholeWord, prefs.regex, prefs.caseSensitive, reloadTick]);
 
       const events = useEventSearch({
         sessionId,
         query,
         includeTools: prefs.includeTools,
         wholeWord: prefs.wholeWord,
+        caseSensitive: prefs.caseSensitive,
         regex: prefs.regex,
         open,
         autoGlobal: prefs.autoGlobal,
@@ -1262,7 +1274,11 @@ window.__ModuleLoader__.load({
       };
 
       const snippetNode = (hit) => {
-        const segments = segmentSnippet(hit.snippet, query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+        const segments = segmentSnippet(hit.snippet, query, {
+          wholeWord: prefs.wholeWord,
+          regex: prefs.regex,
+          caseSensitive: prefs.caseSensitive,
+        });
         if (segments.length <= 1) return h('span', { className: 'dsh-find-snippet' }, hit.snippet);
         return h(
           'span',
@@ -1274,7 +1290,8 @@ window.__ModuleLoader__.load({
       };
 
       const renderToggles = () => {
-        const toggle = (key, label) =>
+        // 顺序按 VS Code 查找条：Aa → 整词 → 正则 → 其他
+        const toggle = (key, label, extra = {}) =>
           h(
             'button',
             {
@@ -1283,14 +1300,22 @@ window.__ModuleLoader__.load({
               className: 'dsh-find-toggle',
               'data-on': String(prefs[key] === true),
               'aria-pressed': String(prefs[key] === true),
+              ...extra,
               onClick: () => refresh({ [key]: prefs[key] !== true }),
             },
             label,
           );
+        // 正则态下整词被忽略：置灰不可点，但存储值原样保留，关掉正则即恢复
+        const wholeWordIgnored = prefs.regex === true;
         return h(
           'div',
           { className: 'dsh-find-toggles', role: 'group', 'aria-label': t('prefs') },
-          toggle('wholeWord', t('whole')),
+          toggle('caseSensitive', 'Aa', { title: t('case-sensitive'), 'aria-label': t('case-sensitive') }),
+          toggle(
+            'wholeWord',
+            t('whole'),
+            wholeWordIgnored ? { disabled: true, 'aria-disabled': 'true', 'data-disabled': 'true' } : {},
+          ),
           toggle('regex', t('regex')),
           toggle('includeTools', t('include-tools')),
           toggle('autoGlobal', t('auto-global')),

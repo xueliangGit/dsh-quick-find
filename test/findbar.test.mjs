@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { loadClient } from './load-client.mjs'
 
-const DEFAULTS = { wholeWord: false, regex: false, includeTools: false, autoGlobal: true }
+const DEFAULTS = { caseSensitive: false, wholeWord: false, regex: false, includeTools: false, autoGlobal: true }
 
 test('偏好：缺失/损坏值回默认，autoGlobal 默认开', async () => {
   const { normalizePrefs } = await loadClient()
@@ -14,6 +14,7 @@ test('偏好：缺失/损坏值回默认，autoGlobal 默认开', async () => {
 test('偏好：只接受布尔真值，autoGlobal 仅显式 false 才关', async () => {
   const { normalizePrefs } = await loadClient()
   assert.deepEqual(normalizePrefs({ wholeWord: 1, regex: 'yes', includeTools: true, autoGlobal: false }), {
+    caseSensitive: false,
     wholeWord: false,
     regex: false,
     includeTools: true,
@@ -26,6 +27,7 @@ test('偏好合并：只改传入的键，未知键丢弃', async () => {
   const { mergePrefs } = await loadClient()
   assert.deepEqual(mergePrefs({}, { regex: true }), { ...DEFAULTS, regex: true })
   assert.deepEqual(mergePrefs({ wholeWord: true }, { includeTools: true }), {
+    caseSensitive: false,
     wholeWord: true,
     regex: false,
     includeTools: true,
@@ -93,4 +95,39 @@ test('全局层降级：501 说"宿主不支持"，其余一律"不可用"', asy
   for (const statusCode of [400, 404, 500, 502, undefined, null]) {
     assert.equal(globalFailureStatus(statusCode), 'failed')
   }
+})
+
+test('大小写：默认不敏感，timeout 命中 Timeout / TIMEOUT', async () => {
+  const { compileMatcher } = await loadClient()
+  const matcher = compileMatcher('timeout', {})
+  assert.equal(matcher.kind, 'literal')
+  assert.deepEqual(matcher.find('Timeout 和 TIMEOUT 与 timeout'), [[0, 7], [10, 17], [20, 27]])
+})
+
+test('大小写：caseSensitive 时只命中原文完全一致的那处', async () => {
+  const { compileMatcher } = await loadClient()
+  const matcher = compileMatcher('timeout', { caseSensitive: true })
+  assert.deepEqual(matcher.find('Timeout 和 TIMEOUT 与 timeout'), [[20, 27]])
+  assert.deepEqual(matcher.find('Timeout TIMEOUT'), [])
+})
+
+test('大小写：正则分支同一个开关决定是否带 i', async () => {
+  const { compileMatcher } = await loadClient()
+  assert.deepEqual(compileMatcher('Error', { regex: true, caseSensitive: true }).find('error Error'), [[6, 11]])
+  assert.deepEqual(compileMatcher('Error', { regex: true }).find('error Error'), [[0, 5], [6, 11]])
+})
+
+test('大小写：与整词同时开启时两个条件都要满足', async () => {
+  const { compileMatcher } = await loadClient()
+  const matcher = compileMatcher('cat', { wholeWord: true, caseSensitive: true })
+  // 大写不算、子串不算，只有独立的 "cat" 命中
+  assert.deepEqual(matcher.find('Cat cat concat CAT'), [[4, 7]])
+})
+
+test('偏好：caseSensitive 进默认值，缺失时为 false', async () => {
+  const { normalizePrefs, mergePrefs } = await loadClient()
+  assert.equal(normalizePrefs({}).caseSensitive, false)
+  assert.equal(normalizePrefs({ caseSensitive: true }).caseSensitive, true)
+  assert.equal(normalizePrefs({ caseSensitive: 'yes' }).caseSensitive, false)
+  assert.equal(mergePrefs({ wholeWord: true }, { caseSensitive: true }).caseSensitive, true)
 })
