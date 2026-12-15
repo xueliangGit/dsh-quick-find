@@ -136,7 +136,7 @@ client.js  ──  window.__ModuleLoader__.load({ id, factory })
 2. `TreeWalker` 遍历其中文本节点，跳过 `SCRIPT / STYLE / NOSCRIPT / TEXTAREA / INPUT` 与空白节点
 3. 每个节点内 `indexOf` 找全部命中，用 `document.createRange()` 标记位置
 4. 过滤不可达节点（`[hidden]` 内、`getClientRects()` 为空的）
-5. 用 **CSS Custom Highlight API** 上色：`::highlight(dsh-session-find)`、`::highlight(dsh-session-find-active)`
+5. 用 **CSS Custom Highlight API** 上色：`::highlight(dsh-quick-find)`、`::highlight(dsh-quick-find-active)`
 6. 跳转时用 `range.getBoundingClientRect()` 相对滚动容器算 `scrollTop`，把命中放到视野中间
 
 不依赖 `scrollIntoView`（不会牵动整页），不修改对话 DOM（不干扰 React 渲染），不需要 host 侧能力（不用 session-query，也不消耗 token）。

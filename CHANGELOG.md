@@ -12,3 +12,7 @@
 - 中英文案跟随 locale；颜色全部走 `--dsw-*` 主题变量
 - 跳过脚本/样式/输入框/隐藏与零尺寸节点；命中上限 2000 处并给出提示
 - 通过 `plugin_manager install_bundle` 可直接安装为 DSH bundle
+
+### 命名
+
+发布名为 **`dsh-quick-find`**（npm 上 `dsh-session-find` 已被 fomalhaut1998/dsh-session-find 占用，功能定位也不同：它偏正则/整词的重型搜索，本包只做最轻的定位）。`publishConfig.registry` 固定指向 npmjs，避免本机默认镜像源导致发错。

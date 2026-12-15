@@ -15,8 +15,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement;
 
     const SCOPES = '[data-conversation-scroll]';
-    const ALL_HIGHLIGHT = 'dsh-session-find';
-    const ACTIVE_HIGHLIGHT = 'dsh-session-find-active';
+    const ALL_HIGHLIGHT = 'dsh-quick-find';
+    const ACTIVE_HIGHLIGHT = 'dsh-quick-find-active';
     const MAX_MATCHES = 2000;
     const SEARCH_DELAY_MS = 90;
 
