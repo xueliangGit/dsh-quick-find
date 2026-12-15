@@ -1407,11 +1407,9 @@ window.__ModuleLoader__.load({
             rows.push(note('more', t('global-truncated', { count: events.hits.length })));
           }
         }
-        if (prefs.regex === true) {
-          // 正则态下这一层也暂停（不该悄悄按字面量搜正则源码）；
-          // 并成一行，复用会话内历史层那句说明，不再重复一行相同文案
-          rows.push(note('other-literal-only', t('group-other') + ' · ' + t('global-literal-only')));
-        } else if (others.length > 0) {
+        // 正则态下这一层已暂停（`shouldSearchOthers` 不发请求）；
+        // 说明只在历史层那一行给一次，这里不再重复一遍同样的文案
+        if (prefs.regex !== true && others.length > 0) {
           rows.push(h('div', { className: 'dsh-find-group', role: 'listitem', key: 'other-title' }, t('group-other')));
           for (const item of others.slice(0, 10)) {
             rows.push(
