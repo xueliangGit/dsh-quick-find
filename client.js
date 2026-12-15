@@ -842,6 +842,7 @@ window.__ModuleLoader__.load({
       // 的 node.anchorSeq→node.key 映射，DOM 上对应 [data-chat-node-key]。
       const targetAnchorRef = React.useRef(null);
       const targetSeqRef = React.useRef(null);
+      const targetQueryRef = React.useRef(null);
       const pendingRef = React.useRef(0);
 
       indexRef.current = index;
@@ -953,6 +954,15 @@ window.__ModuleLoader__.load({
         };
         const runSearch = () => {
           if (cancelled) return;
+          // 锚点只在"这一次跳转 + 它的补历史 re-search"里有效：用户改了查询词
+          // 还拿着旧锚点选 range，会把视图一次次拽回上一条命中。
+          if (targetQueryRef.current !== null && targetQueryRef.current !== query) {
+            targetQueryRef.current = null;
+            targetSeqRef.current = null;
+            targetAnchorRef.current = null;
+            targetOrdinalRef.current = null;
+            targetSnippetRef.current = null;
+          }
           const matcher = compileMatcher(query, {
             wholeWord: prefs.wholeWord,
             regex: prefs.regex,
@@ -1374,6 +1384,7 @@ window.__ModuleLoader__.load({
         // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
         targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
         targetSeqRef.current = seq;
+        targetQueryRef.current = query;
 
         // 解析权威锚点：这条事件渲染在哪个 DOM 节点里。历史未补进来时节点还不存在，
         // anchor 为 null —— re-search 落地后会用同一个 resolveJumpTarget 再算一次。
