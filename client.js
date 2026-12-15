@@ -19,6 +19,22 @@ window.__ModuleLoader__.load({
     const ACTIVE_HIGHLIGHT = 'dsh-quick-find-active';
     const MAX_MATCHES = 2000;
     const SEARCH_DELAY_MS = 90;
+    const DEBOUNCE_GLOBAL_MS = 180;
+    const GLOBAL_TIMEOUT_MS = 5000;
+    const ROUTE = '/api/dsh-quick-find/events';
+    const PREF_KEY = 'dsh-quick-find.prefs';
+    const PENDING_KEY = 'dsh-quick-find.pending';
+    /** 点"加载到 N 附近"后多久没进展就恢复按钮可点（真实加载不取消）。 */
+    const LOAD_WATCHDOG_MS = 800;
+    /** 上一页还在飞时，最多等它多久再补一次请求。 */
+    const LOAD_IDLE_WAIT_MS = 600;
+    /** stalled 之后的有界复查：间隔与总时长。 */
+    const LOAD_RECHECK_MS = 200;
+    const LOAD_RECHECK_TOTAL_MS = 3000;
+    /** 跨会话待查词留给重挂载实例的消费窗口，过后清掉避免下次启动误开。 */
+    const PENDING_TTL_MS = 1500;
+    const WORD_CHAR = /[\p{L}\p{N}_]/u;
+    const DEFAULT_PREFS = { wholeWord: false, regex: false, includeTools: false, autoGlobal: true };
 
     const DICTS = {
       zh: {
@@ -32,6 +48,29 @@ window.__ModuleLoader__.load({
         none: '没有匹配',
         partial: '只搜索界面里已加载的内容',
         position: '{index}/{total}',
+        'group-loaded': '当前界面',
+        prefs: '搜索选项',
+        whole: '整词',
+        regex: '正则',
+        'include-tools': '含工具输出',
+        'auto-global': '自动搜历史',
+        'global-summary': '历史 · {count} 条 / {ms}ms',
+        'global-loading': '正在搜历史…',
+        'global-failed': '历史检索不可用',
+        'global-unsupported': '宿主版本不支持历史检索，请升级 DeepSeek Harness',
+        'global-empty': '历史上没有匹配',
+        'global-truncated': '仅显示前 {count} 条',
+        'global-literal-only': '历史检索仅支持字面量（关掉正则后再试）',
+        'bad-regex': '正则写错了，已停止搜索',
+        'go-load': '加载到 #{seq} 附近',
+        'load-loading': '加载中…',
+        'load-stalled': '该位置已不在可加载范围',
+        'load-head': '已到最早的历史，无法再加载',
+        'load-slow': '历史加载较慢，仍在进行…',
+        'load-at-head': '已到最早',
+        'group-other': '其他会话',
+        'other-session': '其他会话',
+        'nav-failed': '无法切换到该会话',
       },
       en: {
         placeholder: 'Find in this conversation…',
@@ -44,6 +83,29 @@ window.__ModuleLoader__.load({
         none: 'No matches',
         partial: 'Matches loaded content only',
         position: '{index}/{total}',
+        'group-loaded': 'Current view',
+        prefs: 'Search options',
+        whole: 'Whole word',
+        regex: 'Regex',
+        'include-tools': 'Include tool output',
+        'auto-global': 'Auto history',
+        'global-summary': 'History · {count} / {ms}ms',
+        'global-loading': 'Searching history…',
+        'global-failed': 'History search unavailable',
+        'global-unsupported': 'This DeepSeek Harness version has no history search; please upgrade',
+        'global-empty': 'No history match',
+        'global-truncated': 'Showing first {count}',
+        'global-literal-only': 'History search is literal only (turn regex off)',
+        'bad-regex': 'Bad regex, search stopped',
+        'go-load': 'Load around #{seq}',
+        'load-loading': 'Loading…',
+        'load-stalled': 'That position is no longer reachable',
+        'load-head': 'Already at the start of history',
+        'load-slow': 'History is still loading…',
+        'load-at-head': 'At start',
+        'group-other': 'Other sessions',
+        'other-session': 'Other session',
+        'nav-failed': 'Could not switch to that session',
       },
     };
 
@@ -149,6 +211,20 @@ window.__ModuleLoader__.load({
 }
 .dsh-find-trigger:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06)); }
 .dsh-find-trigger:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, #4a7dff); outline-offset: 1px; }
+.dsh-find-bar-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 6px; max-height: 60vh; overflow: hidden; }
+.dsh-find-list { overflow: auto; max-height: 40vh; border-top: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.08)); padding-top: 4px; }
+.dsh-find-group { padding: 6px 6px 2px; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8c8c8c); }
+.dsh-find-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--dsw-radius-xs, 6px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dsh-find-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06)); }
+.dsh-find-row[data-active='true'] { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.1)); }
+.dsh-find-row:disabled { opacity: 0.6; cursor: default; }
+.dsh-find-row:disabled:hover { background: transparent; }
+.dsh-find-seq { flex: 0 0 auto; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8c8c8c); font-variant-numeric: tabular-nums; }
+.dsh-find-snippet { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-find-mark { background: var(--dsw-alias-bg-warning, #ffe08a); color: inherit; border-radius: 2px; }
+.dsh-find-toggles { display: flex; gap: 4px; padding: 0 2px; }
+.dsh-find-toggle { border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12)); border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary, #616161); font-size: 11px; line-height: 16px; padding: 1px 7px; cursor: pointer; }
+.dsh-find-toggle[data-on='true'] { background: var(--dsw-alias-brand-primary, #4a7dff); border-color: transparent; color: #fff; }
 `;
 
     function conversationScroller() {
@@ -187,44 +263,241 @@ window.__ModuleLoader__.load({
       return element.getClientRects().length > 0;
     }
 
-    function collectMatches(query) {
-      const root = conversationScroller();
-      if (root === null) return { status: 'no-session', ranges: [], truncated: false, total: 0 };
-      const needle = query.toLocaleLowerCase();
-      if (needle === '') return { status: 'idle', ranges: [], truncated: false, total: 0 };
-      const ranges = [];
-      let truncated = false;
-      const nodes = collectTextNodes(root);
-      for (const node of nodes) {
-        const value = node.nodeValue;
-        if (value === null) continue;
-        const haystack = value.toLocaleLowerCase();
-        let from = 0;
-        const hits = [];
-        while (from <= haystack.length) {
-          const at = haystack.indexOf(needle, from);
-          if (at < 0) break;
-          hits.push(at);
-          from = at + Math.max(needle.length, 1);
+    /**
+     * 逐 UTF-16 单元小写化，保证下标与原文一一对应。
+     * 只折叠"小写化后长度不变"的字符，所以 `İ`→`i̇` 这类长度变化的字符、
+     * 以及非 BMP 的大小写对（`𐐀`/`𐐨`）不折叠；下标对齐不受影响。
+     * @param text - 原文。
+     * @returns 等长的小写副本。
+     */
+    function foldCase(text) {
+      let out = '';
+      for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        const lower = char.toLowerCase();
+        out += lower.length === 1 ? lower : char;
+      }
+      return out;
+    }
+
+    /**
+     * 编译查询串。
+     * @param query - 用户输入。
+     * @param options - `{ wholeWord, regex }`。
+     * @returns `{ kind, error?, find(text, limit?) }`，`find` 返回 `[start, end][]`。
+     */
+    function compileMatcher(query, options = {}) {
+      const wholeWord = options.wholeWord === true;
+      const trimmed = query.trim();
+      if (trimmed === '') return { kind: 'idle', find: () => [] };
+      if (options.regex === true) {
+        let pattern;
+        try {
+          pattern = new RegExp(trimmed, 'giu');
+        } catch (error) {
+          return { kind: 'error', error: String(error.message ?? error), find: () => [] };
         }
-        if (hits.length === 0) continue;
-        if (!isReachable(node)) continue;
-        for (const at of hits) {
-          if (ranges.length >= MAX_MATCHES) {
-            truncated = true;
-            break;
+        return {
+          kind: 'regex',
+          find(text, limit = MAX_MATCHES) {
+            const hits = [];
+            pattern.lastIndex = 0;
+            let match = pattern.exec(text);
+            while (match !== null && hits.length < limit) {
+              const length = match[0].length;
+              if (length === 0) {
+                pattern.lastIndex = match.index + (text.codePointAt(match.index) > 0xffff ? 2 : 1);
+              } else {
+                const start = match.index;
+                const end = start + length;
+                const leftOk = !wholeWord || start === 0 || !WORD_CHAR.test(text[start - 1]);
+                const rightOk = !wholeWord || end >= text.length || !WORD_CHAR.test(text[end]);
+                if (leftOk && rightOk) hits.push([start, end]);
+              }
+              match = pattern.exec(text);
+            }
+            return hits;
+          },
+        };
+      }
+      const needle = foldCase(trimmed);
+      return {
+        kind: 'literal',
+        find(text, limit = MAX_MATCHES) {
+          const hits = [];
+          const haystack = foldCase(text);
+          let from = 0;
+          while (hits.length < limit) {
+            const at = haystack.indexOf(needle, from);
+            if (at < 0) break;
+            const end = at + needle.length;
+            const leftOk = !wholeWord || at === 0 || !WORD_CHAR.test(text[at - 1]);
+            const rightOk = !wholeWord || end >= text.length || !WORD_CHAR.test(text[end]);
+            if (leftOk && rightOk) hits.push([at, end]);
+            from = at + Math.max(needle.length, 1);
           }
-          const range = document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + needle.length);
-          ranges.push(range);
+          return hits;
+        },
+      };
+    }
+
+    /**
+     * 按已加载窗口把命中分三段。
+     * @param hits - `{ seq }[]`。
+     * @param from - 窗口首个 seq，未知传 null。
+     * @param to - 窗口末个 seq，未知传 null。
+     * @returns `{ inside, before, after, unknown }`。
+     */
+    function splitByWindow(hits, from, to) {
+      const inside = [];
+      const before = [];
+      const after = [];
+      const unknown = [];
+      const known = typeof from === 'number' && typeof to === 'number';
+      for (const hit of hits) {
+        if (!known || typeof hit.seq !== 'number') {
+          unknown.push(hit);
+        } else if (hit.seq < from) {
+          before.push(hit);
+        } else if (hit.seq > to) {
+          after.push(hit);
+        } else {
+          inside.push(hit);
         }
-        if (truncated) break;
       }
-      if (ranges.length === 0) {
-        return { status: nodes.length === 0 ? 'empty' : 'none', ranges, truncated, total: 0 };
+      const bySeq = (left, right) => left.seq - right.seq;
+      inside.sort(bySeq);
+      before.sort((left, right) => right.seq - left.seq);
+      after.sort(bySeq);
+      return { inside, before, after, unknown };
+    }
+
+    /**
+     * 从事件源快照里读出已加载窗口的 seq 区间。
+     * @param snapshot - `binding.eventSource.getSnapshot()` 的返回值 `{ entries, hasMore }`。
+     * @returns `{ from, to, hasMore }`；窗口为空或读不到时 `from`/`to` 为 null。
+     */
+    function windowFromSnapshot(snapshot) {
+      const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
+      let from = null;
+      let to = null;
+      for (const entry of entries) {
+        const seq = entry?.event?.seq;
+        if (typeof seq !== 'number' || Number.isFinite(seq) === false) continue;
+        if (from === null || seq < from) from = seq;
+        if (to === null || seq > to) to = seq;
       }
-      return { status: 'matches', ranges, truncated, total: ranges.length };
+      return { from, to, hasMore: snapshot?.hasMore !== false };
+    }
+
+    /**
+     * 一条命中相对已加载窗口的位置，决定点它要不要补历史。
+     * @param seq - 命中的 seq。
+     * @param window - `windowFromSnapshot` 的结果。
+     * @returns `inside` 已在窗口内；`after` 比窗口新；`load` 比窗口老且还有更早的页；
+     *          `head` 比窗口老但已到日志头；`unknown` 窗口未知。
+     */
+    function locateAction(seq, window) {
+      if (typeof seq !== 'number' || Number.isFinite(seq) === false) return 'unknown';
+      if (window === null || window === undefined) return 'unknown';
+      if (typeof window.from !== 'number' || typeof window.to !== 'number') return 'unknown';
+      if (seq >= window.from && seq <= window.to) return 'inside';
+      if (seq > window.to) return 'after';
+      return window.hasMore === false ? 'head' : 'load';
+    }
+
+    /**
+     * 比较加载前后的窗口，判断这一次 `loadThrough` 有没有真的把目标拉进来。
+     * @param before - 加载前的 `windowFromSnapshot`。
+     * @param after - 加载后的 `windowFromSnapshot`。
+     * @param seq - 目标 seq。
+     * @returns `covered` 目标已进窗口；`advanced` 窗口变大了但还没覆盖；
+     *          `stalled` 一点没动。
+     */
+    function loadProgress(before, after, seq) {
+      if (typeof seq === 'number' && after !== null && after !== undefined) {
+        if (typeof after.from === 'number' && typeof after.to === 'number' && seq >= after.from && seq <= after.to) {
+          return 'covered';
+        }
+      }
+      const beforeFrom = typeof before?.from === 'number' ? before.from : null;
+      const afterFrom = typeof after?.from === 'number' ? after.from : null;
+      if (afterFrom !== null && (beforeFrom === null || afterFrom < beforeFrom)) return 'advanced';
+      return 'stalled';
+    }
+
+    /**
+     * 一次补历史尝试之后该做什么。纯判定，不碰 I/O，便于单测。
+     * @param before - 尝试前的窗口。
+     * @param after - 尝试后的窗口。
+     * @param seq - 目标 seq。
+     * @param busy - 尝试后宿主是否仍在翻页（`loadingOlder`）。
+     * @param attempt - 本次是第几次尝试（从 1 开始）。
+     * @returns `done` 目标已覆盖或窗口已前移；`retry` 宿主仍在翻页且还没重试过；
+     *          `slow` 宿主仍在翻页但重试额度用尽（交给有界复查）；
+     *          `stalled` 不忙也没进展。
+     */
+    function planLoad(before, after, seq, busy, attempt) {
+      if (loadProgress(before, after, seq) !== 'stalled') return 'done';
+      if (busy === true) return attempt <= 1 ? 'retry' : 'slow';
+      return 'stalled';
+    }
+
+    /**
+     * 把任意存储值收敛成一份合法偏好。
+     * @param raw - 已 `JSON.parse` 的值，或 `null`。
+     * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
+     */
+    function normalizePrefs(raw) {
+      if (raw === null || typeof raw !== 'object') return { ...DEFAULT_PREFS };
+      return {
+        wholeWord: raw.wholeWord === true,
+        regex: raw.regex === true,
+        includeTools: raw.includeTools === true,
+        autoGlobal: raw.autoGlobal !== false,
+      };
+    }
+
+    /**
+     * 合并一次偏好改动；未知键丢弃，值按布尔收敛。
+     * @param base - 当前偏好（可残缺）。
+     * @param patch - 本次改动。
+     * @returns 合并后的完整偏好。
+     */
+    function mergePrefs(base, patch) {
+      const merged = normalizePrefs(base);
+      if (patch === null || typeof patch !== 'object') return merged;
+      for (const key of Object.keys(DEFAULT_PREFS)) {
+        if (!(key in patch)) continue;
+        merged[key] = key === 'autoGlobal' ? patch[key] !== false : patch[key] === true;
+      }
+      return merged;
+    }
+
+    /**
+     * 把片段按命中切段，供渲染 `<mark>`。
+     * @param snippet - 单行片段。
+     * @param query - 用户输入。
+     * @param options - `{ wholeWord, regex }`。
+     * @returns `{ text, hit }[]`；空串返回 `[]`，无命中返回单段。
+     */
+    function segmentSnippet(snippet, query, options = {}) {
+      const text = typeof snippet === 'string' ? snippet : '';
+      if (text === '') return [];
+      const matcher = compileMatcher(query, options);
+      if (matcher.kind !== 'literal' && matcher.kind !== 'regex') return [{ text, hit: false }];
+      const hits = matcher.find(text, 200);
+      if (hits.length === 0) return [{ text, hit: false }];
+      const segments = [];
+      let from = 0;
+      for (const [start, end] of hits) {
+        if (start < from) continue;
+        if (start > from) segments.push({ text: text.slice(from, start), hit: false });
+        segments.push({ text: text.slice(start, end), hit: true });
+        from = end;
+      }
+      if (from < text.length) segments.push({ text: text.slice(from), hit: false });
+      return segments;
     }
 
     function highlightRegistry() {
@@ -318,24 +591,190 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
     );
 
+    /**
+     * 读偏好，损坏时回默认。
+     * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
+     */
+    function loadPrefs() {
+      try {
+        const raw = window.localStorage.getItem(PREF_KEY);
+        if (raw === null) return { ...DEFAULT_PREFS };
+        return normalizePrefs(JSON.parse(raw));
+      } catch (error) {
+        return { ...DEFAULT_PREFS };
+      }
+    }
+
+    /**
+     * 写偏好；隐私模式下写不进去也不影响搜索。
+     * @param prefs - 完整偏好。
+     */
+    function savePrefs(prefs) {
+      try {
+        window.localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+      } catch (error) {
+        /* 写不进去就只留内存态 */
+      }
+    }
+
+    /**
+     * 这一次全局检索该等多久才发请求。
+     *
+     * 开关只决定「自动检索要不要跑」，不能决定「手动触发能不能跑」——
+     * 所以 `urgent`（⌘Enter）先于 `autoGlobal` 判定，关掉自动检索时手动仍然 0ms 直发。
+     * @param options - `{ urgent, autoGlobal, regex }`。
+     * @returns 毫秒延迟；`null` 表示这一次不发请求。
+     */
+    function globalDelay(options) {
+      if (options?.regex === true) return null;
+      if (options?.urgent === true) return 0;
+      return options?.autoGlobal === true ? DEBOUNCE_GLOBAL_MS : null;
+    }
+
+    /**
+     * 全局检索失败要降级成哪一行提示。
+     *
+     * 501 是宿主没装 `sessionQuery`（老版本），和 404/网络/超时不是同一件事：
+     * 前者要用户升级，后者只是这条链路暂时不可用。
+     * @param statusCode - HTTP 状态码；网络错误、超时、解析失败都没有。
+     * @returns `'unsupported'`（宿主不支持）或 `'failed'`（不可用）。
+     */
+    function globalFailureStatus(statusCode) {
+      return statusCode === 501 ? 'unsupported' : 'failed';
+    }
+
+    /**
+     * 全局事件搜索：停顿 180ms 后发一次请求，输入变化即中止上一个。
+     * 只在防抖回调里发请求；`manualTick` 变化（⌘Enter）时立刻发。
+     * @param options - `{ sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick, urgentRef }`。
+     * @returns `{ status, hits, hasMore, elapsedMs }`，失败时 `status: 'failed'`。
+     */
+    function useEventSearch(options) {
+      const { sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick, urgentRef } = options;
+      const [state, setState] = React.useState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
+      React.useEffect(() => {
+        if (!open || typeof sessionId !== 'string' || sessionId === '' || query.trim().length < 2) {
+          setState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
+          return undefined;
+        }
+        const urgent = urgentRef !== undefined && urgentRef.current === true;
+        const delay = globalDelay({ urgent, autoGlobal, regex });
+        if (delay === null) {
+          // 手动关掉了自动检索（或正则态不支持历史检索）：不发请求，旧结果不刷新
+          if (urgentRef !== undefined) urgentRef.current = false;
+          setState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
+          return undefined;
+        }
+        const controller = new AbortController();
+        let cancelled = false;
+        let timedOut = false;
+        let watchdog = null;
+        setState((current) => ({ status: 'loading', hits: current.hits, hasMore: false, elapsedMs: 0 }));
+        const timer = window.setTimeout(
+          () => {
+            watchdog = window.setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, GLOBAL_TIMEOUT_MS);
+            fetch(ROUTE, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId, query, includeTools, wholeWord: wholeWord === true }),
+              signal: controller.signal,
+            })
+              .then((response) => {
+                if (!response.ok) {
+                  const failure = new Error('HTTP ' + response.status);
+                  failure.statusCode = response.status;
+                  throw failure;
+                }
+                return response.json();
+              })
+              .then((payload) => {
+                // 紧急标记只消费一次：请求有结果就复位，别让后续自动请求按 0ms 突发
+                if (urgentRef !== undefined) urgentRef.current = false;
+                if (cancelled) return;
+                if (watchdog !== null) window.clearTimeout(watchdog);
+                setState({
+                  status: 'ready',
+                  hits: Array.isArray(payload?.items) ? payload.items : [],
+                  hasMore: payload?.hasMore === true,
+                  elapsedMs: typeof payload?.elapsedMs === 'number' ? payload.elapsedMs : 0,
+                });
+              })
+              .catch((error) => {
+                if (urgentRef !== undefined) urgentRef.current = false;
+                if (cancelled) return;
+                if (controller.signal.aborted && !timedOut) return;
+                if (watchdog !== null) window.clearTimeout(watchdog);
+                // 只在结果区降级，不抛给查找条
+                setState({ status: globalFailureStatus(error?.statusCode), hits: [], hasMore: false, elapsedMs: 0 });
+              });
+          },
+          delay,
+        );
+        return () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+          if (watchdog !== null) window.clearTimeout(watchdog);
+          controller.abort();
+        };
+      }, [sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick]);
+      return state;
+    }
+
     function FindBar(props) {
       const t = props.t;
+      // 会话身份必须每帧重新解析：切会话后 DOM 上的 data-conversation-session 才是新会话，
+      // 写死的 props.sessionId 只会指向挂载那一刻的会话。
+      const resolved = typeof props.resolveSessionId === 'function' ? props.resolveSessionId() : null;
+      const sessionId =
+        typeof resolved === 'string' && resolved !== ''
+          ? resolved
+          : typeof props.sessionId === 'string' && props.sessionId !== ''
+            ? props.sessionId
+            : null;
       const [open, setOpen] = React.useState(false);
       const [query, setQuery] = React.useState('');
-      const [state, setState] = React.useState({ status: 'idle', total: 0, truncated: false });
+      const [prefs, setPrefs] = React.useState(loadPrefs);
+      const [local, setLocal] = React.useState({ status: 'idle', total: 0, truncated: false });
       const [index, setIndex] = React.useState(0);
       const [geometry, setGeometry] = React.useState(null);
+      const [activeSeq, setActiveSeq] = React.useState(null);
+      const [manualTick, setManualTick] = React.useState(0);
+      const [reloadTick, setReloadTick] = React.useState(0);
+      const [others, setOthers] = React.useState([]);
+      const [loadState, setLoadState] = React.useState({ seq: null, status: 'idle' });
 
       const rangesRef = React.useRef([]);
       const indexRef = React.useRef(0);
       const inputRef = React.useRef(null);
-      const scrollerRef = React.useRef(null);
+      const urgentRef = React.useRef(false);
+      const loadRef = React.useRef({ seq: null, promise: null });
+      const targetSnippetRef = React.useRef(null);
+      const pendingRef = React.useRef(0);
 
       indexRef.current = index;
 
       React.useEffect(() => {
         const listener = () => setOpen(true);
         openListeners.add(listener);
+        // 跨会话跳转把待查关键词塞进这个 key，重挂载时接手
+        const raw = window.sessionStorage.getItem(PENDING_KEY);
+        if (raw !== null && raw !== '') {
+          window.sessionStorage.removeItem(PENDING_KEY);
+          let pending = raw;
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed !== null && typeof parsed === 'object' && typeof parsed.term === 'string') pending = parsed.term;
+          } catch (error) {
+            /* 老格式就是裸查询串 */
+          }
+          if (pending !== '') {
+            setQuery(pending);
+            setOpen(true);
+          }
+        }
         return () => {
           openListeners.delete(listener);
         };
@@ -345,7 +784,7 @@ window.__ModuleLoader__.load({
         setOpen(false);
         clearHighlights();
         rangesRef.current = [];
-        setState({ status: 'idle', total: 0, truncated: false });
+        setLocal({ status: 'idle', total: 0, truncated: false });
         setIndex(0);
       }, []);
 
@@ -376,20 +815,199 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!open) return undefined;
         let cancelled = false;
-        const timer = window.setTimeout(() => {
+        let frame = 0;
+        let retried = false;
+        /**
+         * 补历史落地后优先定位到"用户点的那条"：用它的片段文本去认 range。
+         * 片段太短（<4 字符）或认不出来就退回第一个匹配。
+         */
+        const pickIndex = (ranges) => {
+          const target = targetSnippetRef.current;
+          if (typeof target !== 'string' || ranges.length === 0) return 0;
+          const longest = target
+            .split('…')
+            .map((part) => part.trim())
+            .sort((left, right) => right.length - left.length)[0];
+          const core = foldCase(typeof longest === 'string' ? longest : '');
+          if (core.length < 4) return 0;
+          const textOf = (range) => {
+            const node = range.startContainer;
+            return foldCase(typeof node?.nodeValue === 'string' ? node.nodeValue : '');
+          };
+          for (let at = 0; at < ranges.length; at += 1) {
+            if (textOf(ranges[at]).includes(core)) return at;
+          }
+          const head = core.slice(0, 16);
+          if (head.length < 4) return 0;
+          for (let at = 0; at < ranges.length; at += 1) {
+            if (textOf(ranges[at]).includes(head)) return at;
+          }
+          return 0;
+        };
+        const runSearch = () => {
           if (cancelled) return;
-          const result = collectMatches(query);
-          rangesRef.current = result.ranges;
-          setState({ status: result.status, total: result.total, truncated: result.truncated });
-          setIndex(0);
-          paintHighlights(result.ranges, 0);
-          if (result.ranges.length > 0) revealRange(result.ranges[0]);
-        }, SEARCH_DELAY_MS);
+          const matcher = compileMatcher(query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+          const root = conversationScroller();
+          if (root === null) {
+            rangesRef.current = [];
+            setLocal({ status: 'no-session', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          if (matcher.kind === 'idle') {
+            rangesRef.current = [];
+            setLocal({ status: 'idle', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          if (matcher.kind === 'error') {
+            rangesRef.current = [];
+            setLocal({ status: 'bad-regex', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          const ranges = [];
+          let truncated = false;
+          const nodes = collectTextNodes(root);
+          for (const node of nodes) {
+            const value = node.nodeValue;
+            if (value === null) continue;
+            const hits = matcher.find(value);
+            if (hits.length === 0) continue;
+            if (!isReachable(node)) continue;
+            for (const [start, end] of hits) {
+              if (ranges.length >= MAX_MATCHES) {
+                truncated = true;
+                break;
+              }
+              const range = document.createRange();
+              range.setStart(node, start);
+              range.setEnd(node, end);
+              ranges.push(range);
+            }
+            if (truncated) break;
+          }
+          rangesRef.current = ranges;
+          setLocal({ status: ranges.length === 0 ? (nodes.length === 0 ? 'empty' : 'none') : 'matches', total: ranges.length, truncated });
+          const pick = pickIndex(ranges);
+          setIndex(pick);
+          paintHighlights(ranges, pick);
+          if (ranges.length > 0) revealRange(ranges[pick]);
+          if (ranges.length === 0 && reloadTick > 0 && retried === false) {
+            // 补进来的历史可能还没 commit：下一帧再看一次，只补一次，避免空转
+            retried = true;
+            frame = window.requestAnimationFrame(() => {
+              frame = 0;
+              runSearch();
+            });
+          }
+        };
+        const timer = window.setTimeout(runSearch, SEARCH_DELAY_MS);
         return () => {
           cancelled = true;
           window.clearTimeout(timer);
+          if (frame !== 0) window.cancelAnimationFrame(frame);
         };
-      }, [open, query]);
+      }, [open, query, prefs.wholeWord, prefs.regex, reloadTick]);
+
+      const events = useEventSearch({
+        sessionId,
+        query,
+        includeTools: prefs.includeTools,
+        wholeWord: prefs.wholeWord,
+        regex: prefs.regex,
+        open,
+        autoGlobal: prefs.autoGlobal,
+        manualTick,
+        urgentRef,
+      });
+
+      /**
+       * 读当前会话的「已加载窗口 + 是否正在翻页」。
+       * 读不到就当窗口未知：不做"加载"承诺，也不拦点击。
+       * @returns `{ from, to, hasMore, busy }`。
+       */
+      const readWindow = React.useCallback(() => {
+        const fallback = { from: null, to: null, hasMore: true, busy: false };
+        if (typeof props.readWindow !== 'function') return fallback;
+        try {
+          const value = props.readWindow();
+          return value === null || value === undefined ? fallback : value;
+        } catch (error) {
+          return fallback;
+        }
+      }, [props.readWindow]);
+
+      /** 只读端口：跨会话检索用；拿不到就静默不给这一组。 */
+      const readSessions = () => {
+        if (typeof props.getSessions !== 'function') return undefined;
+        try {
+          return props.getSessions();
+        } catch (error) {
+          return undefined;
+        }
+      };
+
+      // 换词或换会话后，上一条定位提示（到顶/卡住/切会话失败）不再成立
+      React.useEffect(() => {
+        setLoadState({ seq: null, status: 'idle' });
+        targetSnippetRef.current = null;
+      }, [query, sessionId]);
+
+      // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
+      React.useEffect(() => {
+        if (!open || prefs.autoGlobal !== true || query.trim().length < 2) {
+          setOthers([]);
+          return undefined;
+        }
+        const sessions = readSessions();
+        if (sessions === undefined || sessions === null || typeof sessions.search !== 'function') {
+          setOthers([]);
+          return undefined;
+        }
+        const controller = new AbortController();
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+          let pending;
+          try {
+            pending = sessions.search(query, controller.signal);
+          } catch (error) {
+            if (!cancelled) setOthers([]);
+            return;
+          }
+          Promise.resolve(pending)
+            .then((result) => {
+              if (cancelled || controller.signal.aborted) return;
+              const items = result?.ok === false ? [] : (result?.value?.items ?? []);
+              // 同一会话只留第一条；有当前会话 id 时把它排除（hero 态读不到 id 就不排除）
+              const seen = new Set();
+              const unique = [];
+              for (const item of items) {
+                const id = item?.sessionId;
+                if (typeof id !== 'string' || id === '') continue;
+                if (typeof sessionId === 'string' && id === sessionId) continue;
+                if (seen.has(id)) continue;
+                seen.add(id);
+                unique.push(item);
+              }
+              setOthers(unique);
+            })
+            .catch(() => {
+              if (!cancelled) setOthers([]);
+            });
+        }, DEBOUNCE_GLOBAL_MS);
+        return () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+          controller.abort();
+        };
+      }, [open, query, prefs.autoGlobal, sessionId, props.getSessions]);
+
+      const refresh = React.useCallback((next) => {
+        const merged = mergePrefs(prefs, next);
+        setPrefs(merged);
+        savePrefs(merged);
+      }, [prefs]);
 
       const move = React.useCallback((delta) => {
         const ranges = rangesRef.current;
@@ -421,6 +1039,13 @@ window.__ModuleLoader__.load({
           close();
           return;
         }
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          // 手动触发一次全局检索，跳过防抖等待
+          event.preventDefault();
+          urgentRef.current = true;
+          setManualTick((tick) => tick + 1);
+          return;
+        }
         if (event.key === 'Enter') {
           event.preventDefault();
           move(event.shiftKey ? -1 : 1);
@@ -439,86 +1064,365 @@ window.__ModuleLoader__.load({
         event.stopPropagation();
       };
 
-      const shown = state.total === 0 ? '' : t('position', { index: index + 1, total: state.total });
-      const hint =
-        state.status === 'no-session'
+      /** 等翻页位变空闲；超时就按现状返回，绝不挂住。 */
+      const waitIdle = (limitMs) =>
+        new Promise((resolve) => {
+          const started = Date.now();
+          const tick = () => {
+            if (readWindow().busy !== true || Date.now() - started >= limitMs) {
+              resolve();
+              return;
+            }
+            window.setTimeout(tick, 40);
+          };
+          window.setTimeout(tick, 40);
+        });
+
+      /**
+       * 有界复查：宿主上一页还在飞时，no-op 的 loadThrough 不代表"到不了"。
+       * 每 200ms 看一眼窗口，最多 3s，一旦前移/覆盖就立刻算成功。
+       * @param seq - 目标 seq。
+       * @param before - 发起加载前的窗口（整个复查期都以它为准比较）。
+       * @returns `done` 或 `stalled`。
+       */
+      const recheckLoad = (seq, before) =>
+        new Promise((resolve) => {
+          const started = Date.now();
+          const tick = () => {
+            if (loadProgress(before, readWindow(), seq) !== 'stalled') {
+              resolve('done');
+              return;
+            }
+            if (Date.now() - started >= LOAD_RECHECK_TOTAL_MS) {
+              resolve('stalled');
+              return;
+            }
+            window.setTimeout(tick, LOAD_RECHECK_MS);
+          };
+          window.setTimeout(tick, LOAD_RECHECK_MS);
+        });
+
+      /**
+       * 发补历史请求：一次尝试 + 宿主忙时的一次重试，再交给有界复查。
+       * @param seq - 目标 seq。
+       * @returns `done` 或 `stalled`。
+       */
+      const runLoad = (seq) => {
+        const before = readWindow();
+        let attempts = 0;
+        const attempt = () => {
+          attempts += 1;
+          try {
+            return Promise.resolve(typeof props.onLocate === 'function' ? props.onLocate(seq) : undefined).catch(
+              () => undefined,
+            );
+          } catch (error) {
+            // 同步抛出也算一次失败的尝试，不能让点击路径抛未捕获异常
+            return Promise.resolve();
+          }
+        };
+        const settle = () => planLoad(before, readWindow(), seq, readWindow().busy === true, attempts);
+        return attempt()
+          .then(() => {
+            const verdict = settle();
+            if (verdict !== 'retry') return verdict;
+            // 宿主正在翻页：等它落地后照同一目标再要一次；观感上的"较慢"由 800ms 看门狗接管
+            return waitIdle(LOAD_IDLE_WAIT_MS)
+              .then(attempt)
+              .then(settle);
+          })
+          .then((verdict) => (verdict === 'done' ? 'done' : recheckLoad(seq, before)))
+          .catch(() => 'stalled');
+      };
+
+      /**
+       * 补历史并复检。不自动触发：只有点行才会走到这里。
+       * 800ms 没结果只恢复按钮可点 + 提示，真实加载继续，落地后覆盖提示。
+       */
+      const startLoad = (seq) => {
+        const current = loadRef.current;
+        if (current.promise !== null) {
+          // 已有一次加载在飞：同一个目标复用，不同目标排在它后面，不叠请求
+          return current.seq === seq ? current.promise : current.promise.then(() => startLoad(seq));
+        }
+        setLoadState({ seq, status: 'loading' });
+        let settled = false;
+        const watchdog = window.setTimeout(() => {
+          if (settled) return;
+          setLoadState((state) =>
+            state.seq === seq && state.status === 'loading' ? { seq, status: 'slow' } : state,
+          );
+        }, LOAD_WATCHDOG_MS);
+        const promise = runLoad(seq).then((verdict) => {
+          settled = true;
+          window.clearTimeout(watchdog);
+          if (loadRef.current.promise === promise) loadRef.current = { seq: null, promise: null };
+          if (verdict === 'stalled') {
+            setLoadState({ seq, status: 'stalled' });
+          } else {
+            setLoadState({ seq, status: 'done' });
+            // 补进来的历史要重新参与已渲染层检索，否则"加载并高亮"只剩滚动
+            setReloadTick((tick) => tick + 1);
+          }
+          return verdict;
+        });
+        loadRef.current = { seq, promise };
+        return promise;
+      };
+
+      /** 切到别的会话，并把当前查询词带过去。 */
+      const openOtherSession = (targetId, term) => {
+        // token 保证"连跳两次同词"时，先落地的那次不会删掉后写入的待查词
+        const token = pendingRef.current + 1;
+        pendingRef.current = token;
+        try {
+          window.sessionStorage.setItem(PENDING_KEY, JSON.stringify({ term, token }));
+        } catch (error) {
+          /* 带不上词也照常跳转 */
+        }
+        let opened = false;
+        if (typeof props.onOpenSession === 'function') {
+          try {
+            opened = props.onOpenSession(targetId) === true;
+          } catch (error) {
+            opened = false;
+          }
+        }
+        if (opened === false) setLoadState({ seq: null, status: 'nav-failed' });
+        // 本实例通常不重挂载：本地直接沿用同一个词，pending 只给重挂载的实例兜底
+        setQuery(term);
+        setOpen(true);
+        window.setTimeout(() => {
+          try {
+            const raw = window.sessionStorage.getItem(PENDING_KEY);
+            if (raw === null) return;
+            let stored = null;
+            try {
+              stored = JSON.parse(raw);
+            } catch (error) {
+              stored = null;
+            }
+            if (stored !== null && typeof stored === 'object' && stored.token === token) {
+              window.sessionStorage.removeItem(PENDING_KEY);
+            }
+          } catch (error) {
+            /* 清不掉也不影响使用 */
+          }
+        }, PENDING_TTL_MS);
+      };
+
+      const openSeq = (seq, snippet) => {
+        setActiveSeq(seq);
+        // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
+        targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
+        const action = locateAction(seq, readWindow());
+        if (action === 'head') {
+          setLoadState({ seq, status: 'head' });
+          return;
+        }
+        if (action === 'load') {
+          startLoad(seq);
+          return;
+        }
+        // 已在窗口内（或比窗口新 / 窗口未知）：不补历史，只重跑一次已渲染层检索
+        setLoadState({ seq, status: 'idle' });
+        setReloadTick((tick) => tick + 1);
+      };
+
+      const shown = local.total === 0 ? '' : t('position', { index: index + 1, total: local.total });
+      const localHint =
+        local.status === 'no-session'
           ? t('no-session')
-          : state.status === 'empty'
+          : local.status === 'empty'
             ? t('empty')
-            : state.status === 'none'
-              ? `${t('none')} · ${t('partial')}`
-              : state.truncated
-                ? t('partial')
+            : local.status === 'none'
+              ? t('none')
+              : local.status === 'bad-regex'
+                ? t('bad-regex')
+                : local.truncated
+                  ? t('partial')
+                  : null;
+      // 跨窗口定位的提示优先：此时本地多半"没有匹配"，那句会把"加载到 N 附近"讲糊涂
+      const loadHint =
+        loadState.status === 'stalled'
+          ? t('load-stalled')
+          : loadState.status === 'head'
+            ? t('load-head')
+            : loadState.status === 'slow'
+              ? t('load-slow')
+              : loadState.status === 'nav-failed'
+                ? t('nav-failed')
                 : null;
+      const hint = loadHint !== null ? loadHint : localHint;
 
       const style = {
         top: (geometry === null ? 64 : geometry.top) + 'px',
         right: (geometry === null ? 16 : geometry.right) + 'px',
-        width: (geometry === null ? 320 : geometry.width) + 'px',
+        width: (geometry === null ? 420 : Math.max(360, geometry.width)) + 'px',
+      };
+
+      const snippetNode = (hit) => {
+        const segments = segmentSnippet(hit.snippet, query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+        if (segments.length <= 1) return h('span', { className: 'dsh-find-snippet' }, hit.snippet);
+        return h(
+          'span',
+          { className: 'dsh-find-snippet' },
+          segments.map((segment, position) =>
+            segment.hit ? h('mark', { key: 'm' + position, className: 'dsh-find-mark' }, segment.text) : segment.text,
+          ),
+        );
+      };
+
+      const renderToggles = () => {
+        const toggle = (key, label) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              key,
+              className: 'dsh-find-toggle',
+              'data-on': String(prefs[key] === true),
+              'aria-pressed': String(prefs[key] === true),
+              onClick: () => refresh({ [key]: prefs[key] !== true }),
+            },
+            label,
+          );
+        return h(
+          'div',
+          { className: 'dsh-find-toggles', role: 'group', 'aria-label': t('prefs') },
+          toggle('wholeWord', t('whole')),
+          toggle('regex', t('regex')),
+          toggle('includeTools', t('include-tools')),
+          toggle('autoGlobal', t('auto-global')),
+        );
+      };
+
+      // 已渲染层：只有一行分组标题 + 顶部计数，命中本身靠 CSS Highlighter 画
+      const renderLocalSection = () =>
+        h('div', { className: 'dsh-find-group', role: 'listitem', key: 'local' }, t('group-loaded') + ' · ' + String(local.total));
+
+      const renderGlobalSection = () => {
+        const viewWindow = readWindow();
+        const rows = [];
+        const note = (key, text) => h('div', { className: 'dsh-find-group', role: 'listitem', key }, text);
+        // 全局层只会字面量匹配：正则开着时明确告诉用户，而不是发一个语义不同的请求
+        if (prefs.regex === true) {
+          rows.push(note('literal-only', t('global-literal-only')));
+        } else if (events.status === 'loading' && events.hits.length === 0) {
+          rows.push(note('loading', t('global-loading')));
+        } else if (events.status === 'failed') {
+          // 降级为一行提示：不展示原始错误，不影响已渲染层
+          rows.push(note('failed', t('global-failed')));
+        } else if (events.status === 'unsupported') {
+          // 501：宿主没有 sessionQuery，升级才有，和"暂时不可用"分开说
+          rows.push(note('unsupported', t('global-unsupported')));
+        } else if (events.status === 'ready' && events.hits.length === 0) {
+          rows.push(note('empty', t('global-empty')));
+        } else {
+          if (events.status === 'ready') {
+            rows.push(note('summary', t('global-summary', { count: events.hits.length, ms: events.elapsedMs })));
+          }
+          const { inside, before, after, unknown } = splitByWindow(events.hits, viewWindow.from, viewWindow.to);
+          const ordered = [...inside, ...after, ...before, ...unknown];
+          for (const hit of ordered) {
+            const action = locateAction(hit.seq, viewWindow);
+            const loading = loadState.seq === hit.seq && loadState.status === 'loading';
+            const label = loading
+              ? t('load-loading')
+              : action === 'load'
+                ? t('go-load', { seq: hit.seq })
+                : action === 'head'
+                  ? t('load-at-head')
+                  : null;
+            rows.push(
+              h(
+                'button',
+                {
+                  type: 'button',
+                  key: 'seq-' + hit.seq,
+                  className: 'dsh-find-row',
+                  role: 'listitem',
+                  'data-active': String(activeSeq === hit.seq),
+                  disabled: loading,
+                  title: hit.role + ' · #' + hit.seq,
+                  onClick: () => openSeq(hit.seq, hit.snippet),
+                },
+                h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
+                snippetNode(hit),
+                label === null ? null : h('span', { className: 'dsh-find-seq' }, label),
+              ),
+            );
+          }
+          if (events.hasMore) {
+            rows.push(note('more', t('global-truncated', { count: events.hits.length })));
+          }
+        }
+        if (others.length > 0) {
+          rows.push(h('div', { className: 'dsh-find-group', role: 'listitem', key: 'other-title' }, t('group-other')));
+          for (const item of others.slice(0, 10)) {
+            rows.push(
+              h(
+                'button',
+                {
+                  type: 'button',
+                  key: 'other-' + item.sessionId,
+                  className: 'dsh-find-row',
+                  role: 'listitem',
+                  title: item.sessionId,
+                  onClick: () => openOtherSession(item.sessionId, query),
+                },
+                h('span', { className: 'dsh-find-seq' }, t('other-session')),
+                h('span', { className: 'dsh-find-snippet' }, typeof item.snippet === 'string' ? item.snippet : ''),
+              ),
+            );
+          }
+        }
+        return rows;
       };
 
       const bar = h(
         'div',
         {
-          className: 'dsh-find-root',
+          className: 'dsh-find-root dsh-find-bar-wrap',
           role: 'search',
           'aria-label': t('trigger'),
           style,
           onPointerDown: (event) => event.stopPropagation(),
         },
-        h('span', { 'aria-hidden': 'true', style: { display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } }, IconSearch),
-        h('input', {
-          ref: inputRef,
-          className: 'dsh-find-input',
-          type: 'text',
-          value: query,
-          placeholder: t('placeholder'),
-          spellCheck: false,
-          autoComplete: 'off',
-          onChange: (event) => setQuery(event.target.value),
-          onKeyDown: onInputKeyDown,
-        }),
-        h('span', { className: 'dsh-find-count' }, shown),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('previous'),
-            'aria-label': t('previous'),
-            disabled: state.total === 0,
-            onClick: () => move(-1),
-          },
-          IconArrow('up'),
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '2px' } },
+          h('span', { 'aria-hidden': 'true', style: { display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } }, IconSearch),
+          h('input', {
+            ref: inputRef,
+            className: 'dsh-find-input',
+            type: 'text',
+            value: query,
+            placeholder: t('placeholder'),
+            spellCheck: false,
+            autoComplete: 'off',
+            'aria-label': t('trigger'),
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: onInputKeyDown,
+          }),
+          h('span', { className: 'dsh-find-count' }, shown),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('previous'), 'aria-label': t('previous'), disabled: local.total === 0, onClick: () => move(-1) }, IconArrow('up')),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('next'), 'aria-label': t('next'), disabled: local.total === 0, onClick: () => move(1) }, IconArrow('down')),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('close'), 'aria-label': t('close'), onClick: close }, IconClose),
         ),
+        renderToggles(),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('next'),
-            'aria-label': t('next'),
-            disabled: state.total === 0,
-            onClick: () => move(1),
-          },
-          IconArrow('down'),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('close'),
-            'aria-label': t('close'),
-            onClick: close,
-          },
-          IconClose,
+          'div',
+          { className: 'dsh-find-list', role: 'list' },
+          renderLocalSection(),
+          renderGlobalSection(),
         ),
         hint === null ? null : h('div', { className: 'dsh-find-hint' }, hint),
       );
 
       return createPortal(bar, document.body);
     }
+
 
     function FindTrigger(props) {
       const t = props.t;
@@ -575,12 +1479,29 @@ window.__ModuleLoader__.load({
         return () => style.remove();
       }, 'session-find: styles');
 
-      let shortcutBound = false;
+      // 同一按键既可能走宿主快捷键分发、也可能走下面的兜底监听，别开两次
+      let lastOpenAt = 0;
+      const openOnce = () => {
+        const now = Date.now();
+        if (now - lastOpenAt < 120) return;
+        lastOpenAt = now;
+        requestOpen();
+      };
+
       const shortcuts = typeof ctx.get === 'function' ? ctx.get('shortcuts') : undefined;
       if (shortcuts !== undefined && shortcuts !== null && typeof shortcuts.register === 'function') {
         try {
           const defaults = {};
-          for (const runtime of RUNTIMES) defaults[runtime] = { code: 'KeyF', modifiers: ['primary'] };
+          for (const runtime of RUNTIMES) {
+            // Web 端宿主要过 `isWebBindingAllowed` 白名单：⌘F 没有修饰键余量、必然被拒，
+            // 所以 Web 用生态同款的 ⌘⌥F，桌面端仍吃 ⌘F。
+            // Web/Linux 的白名单只认三个固定组合，KeyF 一律不合法，故不声明默认值
+            // （声明了会让整个 register 抛错、连其他档位一起失效），留给用户在设置里自己录键。
+            if (runtime === 'web:linux') continue;
+            defaults[runtime] = runtime.startsWith('web:')
+              ? { code: 'KeyF', modifiers: ['primary', 'alt'] }
+              : { code: 'KeyF', modifiers: ['primary'] };
+          }
           ctx.effect(
             () =>
               shortcuts.register({
@@ -589,33 +1510,127 @@ window.__ModuleLoader__.load({
                 aliases: ['find', 'search', '查找'],
                 defaults,
                 regions: ['page', 'editable', 'terminal'],
-                resolve: () => ({ status: 'handled', run: () => requestOpen() }),
+                // 弹窗打开时不抢键盘（宿主在 invoke/dispatch 里读 command.modals）
+                modals: [],
+                resolve: () => ({ status: 'handled', run: () => openOnce() }),
               }),
             'session-find: shortcut',
           );
-          shortcutBound = true;
         } catch (error) {
-          shortcutBound = false;
+          // 注册失败只影响"设置里可发现、可改键"，⌘F 永远由下面的兜底监听保证
         }
       }
 
-      if (!shortcutBound) {
-        ctx.effect(() => {
-          const onKeyDown = (event) => {
-            if (event.defaultPrevented) return;
-            if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-            if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'f') return;
-            event.preventDefault();
-            event.stopPropagation();
-            requestOpen();
+      // ⌘F 兜底：无条件装。注册的那条是 ⌘⌥F（Web）或 ⌘F（桌面），
+      // 这里只认不带 alt/shift 的 ⌘F/Ctrl+F，所以改键改坏了也永远有一条能用；
+      // 与宿主分发重复触发同一个按键时由 openOnce 去重。
+      ctx.effect(() => {
+        const onKeyDown = (event) => {
+          if (event.defaultPrevented) return;
+          if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+          if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'f') return;
+          event.preventDefault();
+          event.stopPropagation();
+          openOnce();
+        };
+        document.addEventListener('keydown', onKeyDown, true);
+        return () => document.removeEventListener('keydown', onKeyDown, true);
+      }, 'session-find: keydown');
+
+      // sessionId 优先读 DOM 属性（宿主自己在 stop-shortcut 里也是这么读的），
+      // 取不到再退回 uiSession 当前绑定的 key（hero/首页态 DOM 上没有该属性）。
+      const readSessionId = () => {
+        const holder =
+          (conversationScroller() ?? document.querySelector(SCOPES))?.closest('[data-conversation-session]') ?? null;
+        const value = holder === null ? undefined : holder.dataset.conversationSession;
+        if (typeof value === 'string' && value !== '') return value;
+        try {
+          const uiSession = typeof ctx.get === 'function' ? ctx.get('uiSession') : undefined;
+          const key = uiSession?.adapter?.current?.getSnapshot?.()?.key;
+          return typeof key === 'string' && key !== '' ? key : null;
+        } catch (error) {
+          return null;
+        }
+      };
+
+      // 点历史命中：把该 seq 之前的历史分页补进窗口（ISession.loadThrough），
+      // 返回 promise，FindBar 在它落地后重跑一次已渲染层检索（否则"加载并高亮"只剩滚动）。
+      // 任何失败都只留一条 info，不影响查找条。
+      const onLocate = (seq) => {
+        const sessionId = readSessionId();
+        try {
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const session = sessionId === null ? undefined : sessions?.binding?.(sessionId)?.session;
+          if (typeof session?.loadThrough === 'function') {
+            return Promise.resolve(session.loadThrough(seq)).catch(() => undefined);
+          }
+        } catch (error) {
+          /* 定位失败不影响其他命中 */
+        }
+        console.info('dsh-quick-find: hit at seq', seq);
+        return Promise.resolve();
+      };
+
+      // 已加载窗口 + 是否正在翻页：FindBar 用它决定"能不能加载 / 加载有没有真的前进"。
+      // 读不到就当窗口未知，此时不给"加载到 N 附近"，只给片段，绝不假装能加载。
+      const readWindow = () => {
+        const fallback = { from: null, to: null, hasMore: true, busy: false };
+        try {
+          const sessionId = readSessionId();
+          if (sessionId === null) return fallback;
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const binding = sessions?.binding?.(sessionId);
+          const window = windowFromSnapshot(binding?.eventSource?.getSnapshot?.());
+          const state = binding?.session?.getSnapshot?.() ?? null;
+          return {
+            from: window.from,
+            to: window.to,
+            hasMore: state?.hasMore === false ? false : window.hasMore,
+            busy: state?.loadingOlder === true,
           };
-          document.addEventListener('keydown', onKeyDown, true);
-          return () => document.removeEventListener('keydown', onKeyDown, true);
-        }, 'session-find: keydown');
-      }
+        } catch (error) {
+          return fallback;
+        }
+      };
+
+      const getSessions = () => {
+        try {
+          return typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+        } catch (error) {
+          return undefined;
+        }
+      };
+
+      // 切到别的会话：优先用 ui-workspace 的导航（宿主自己也是这么跳的），
+      // 拿不到再退回 sessions 上可能存在的 open/select；全失败就留在原地。
+      // 返回值告诉查找条"跳转有没有发出去"，失败时要给一行提示而不是纯静默。
+      const onOpenSession = (targetId) => {
+        if (typeof targetId !== 'string' || targetId === '') return false;
+        try {
+          const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined;
+          if (typeof workspace?.openSession === 'function') {
+            workspace.openSession(targetId);
+            return true;
+          }
+          const sessions = getSessions();
+          if (typeof sessions?.open === 'function') {
+            sessions.open(targetId);
+            return true;
+          }
+          if (typeof sessions?.select === 'function') {
+            sessions.select(targetId);
+            return true;
+          }
+        } catch (error) {
+          /* 跳转失败只留在原会话 */
+        }
+        return false;
+      };
 
       ctx.slots.inject('shell.overlay', () =>
-        ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () => h(FindBar, { t })),
+        ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () =>
+          h(FindBar, { t, resolveSessionId: readSessionId, onLocate, onOpenSession, readWindow, getSessions }),
+        ),
       );
 
       ctx.slots.inject('conversation.session.header.utilities', () =>
@@ -627,8 +1642,24 @@ window.__ModuleLoader__.load({
     }
 
     return {
+      // 只硬注入 slots：uiSession/sessions 都按需 `ctx.get()` 读，
+      // 硬注入会让查找条等这两个服务，缺一个就整块不加载（比少一项功能严重）。
       inject: ['slots'],
       apply,
+      __test: {
+        compileMatcher,
+        foldCase,
+        splitByWindow,
+        windowFromSnapshot,
+        locateAction,
+        loadProgress,
+        planLoad,
+        normalizePrefs,
+        mergePrefs,
+        segmentSnippet,
+        globalDelay,
+        globalFailureStatus,
+      },
     };
   },
 });
