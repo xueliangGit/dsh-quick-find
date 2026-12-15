@@ -1,8 +1,12 @@
-# dsh-session-find
+# dsh-quick-find
 
-**给 DeepSeek Harness（DSH）的「会话内查找」：在对话里按 ⌘F，直接定位到某句话。**
+[![npm version](https://img.shields.io/npm/v/dsh-quick-find.svg)](https://www.npmjs.com/package/dsh-quick-find)
+[![license](https://img.shields.io/npm/l/dsh-quick-find.svg)](./LICENSE)
+[![npm downloads](https://img.shields.io/npm/dm/dsh-quick-find.svg)](https://www.npmjs.com/package/dsh-quick-find)
 
-纯前端匹配，不调模型、不发请求、不花 token —— 你要的是"快速定位"，它只做这一件事。
+**DeepSeek Harness（DSH）的会话内查找：在对话里按 ⌘F，直接定位到某句话。**
+
+纯前端匹配，不调模型、不发请求、不花 token —— 你要的是"快速定位"，它只做这一件事，做到够快、够轻。
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -12,42 +16,54 @@
 
 - 输入即匹配，所有命中同时高亮，当前命中单独强调
 - `Enter` 下一个，`Shift+Enter` / `↑` 上一个，`↓` 下一个，命中处自动滚到视野中间
-- 走 DSH 原生快捷键系统：可在 **设置 → 快捷键** 里看到并改键
+- 走 DSH 原生快捷键系统：**设置 → 快捷键** 里能看到并改键
 - 跟随明暗主题与界面语言（中文 / English）
+- 零配置、零构建、无 host 侧逻辑：一个 `client.js` 就是全部实现
 
 ---
 
 ## 为什么需要它
 
-长会话里想回到"之前你说过的那个结论"，让模型去找是最贵的方式：每问一次都要把上下文重读一遍，慢，而且按 token 计费。
+长会话里想回到"之前你说过的那个结论"，让模型去找是最贵的方式：每问一次都要重读上下文，慢，而且按 token 计费。
 
-而这个需求本质上是**定位**，不是**理解**。已经渲染在屏幕上的文字，浏览器里做一次子串匹配就够了 —— 毫秒级，0 token。这就是本插件做的事。
+而这个需求本质上是**定位**，不是**理解**。已经渲染在屏幕上的文字，浏览器里做一次子串匹配就够了 —— 毫秒级，0 token。
 
-它和 DSH 自带的**会话搜索**（跨会话、返回片段）是互补关系：
+## 和同类插件的关系
 
-| | 会话搜索（内置） | dsh-session-find |
-|---|---|---|
-| 范围 | 所有会话 | 当前会话 |
-| 结果 | 片段列表 | 逐处跳转，原地看上下文 |
-| 代价 | 走 host 索引 | 纯 DOM，0 token、0 往返 |
+DSH 生态里已经有不少查找类插件，按各自的 README / npm 描述，大致是这样分工的（截至 2026-12）：
+
+| 包 | 搜索范围 | 形态 | 特点 |
+|---|---|---|---|
+| **dsh-quick-find**（本包） | 当前会话，**已渲染**的部分 | ⌘F 找条 | 纯 DOM、零配置、零 token |
+| `dsh-session-find`（fomalhaut1998） | 当前会话，已加载的部分 | ⌘F 找条 | 正则 / 大小写 / 整词、来源标签、按轮分组 |
+| `dsh-find`（iamwaller） | 当前会话，**完整历史**（含未加载） | 找条 + host 搜索路由 | 走 `sessionQuery.filterEvents`，未加载轮次按需 `loadThrough`；按块拼接文本，被标签拆开的短语也能命中 |
+| `dsh-find-bar`（secyborg）、`dsh-chat-find`（yangdw2024） | 当前对话 | 浏览器式找条 | — |
+| `dsh-session-search`（drscrewdriver） | **跨会话**：dsh + Codex / Claude Code / pi / OpenCode | agent 工具 | 只读扫描原始会话文件，不建索引库；`engines.dsh` 只声明到 `0.2.1-rc.1` |
+| DSH 内置会话搜索（`@deepseek-ai/dsh-experimental-session-search`） | **跨会话** | agent 工具 + 会话面板 | host 侧索引，按需检索 |
+
+一句话读表：**跨会话**目前只有内置会话搜索和 `dsh-session-search`，两者都是 agent 工具式（要模型参与、按次耗时代价）；**会话内⌘F**这一类插件的目标都不是跨会话，差别在于"看得多宽"（已渲染 / 已加载 / 完整历史）和"能不能用正则"。
+
+本包刻意选最窄的一格：只有已渲染内容、只做子串匹配、不引入 host 逻辑、不加选项面板、不重写对话 DOM。代价是功能少（见文末限制），收益是不挑版本、不拖慢渲染、按键即出结果。
+
+**如果你需要正则、整词、未加载的老轮次**，`dsh-session-find` 或 `dsh-find` 更合适，直接装它们。
 
 ## 安装
 
-要求：DSH `0.3.x`（在 `0.3.0-rc.1` 上开发与验证）。仅桌面端 / Web 端（`platform: web`），不涉及 host 侧逻辑。
+要求 DSH `0.3.x`（在 `0.3.0-rc.1` 上开发与验证），桌面端或 Web 端（`platform: web`）。
 
-### 方式 A：让 agent 装（推荐）
+### 方式 A：从 npm 装（推荐）
 
-把仓库放到本机任意目录，然后对 DSH 的 agent 说：
+对 DSH 的 agent 说一句即可：
 
-> 把 `/绝对路径/dsh-session-find` 这个 bundle 装进当前 profile
+> 把 `dsh-quick-find` 这个 bundle 装进当前 profile
 
-agent 会调用 `plugin_manager` 的 `install_bundle`，等价于：
+等价的工具调用：
 
 ```
-plugin_manager(action="install_bundle", target="/绝对路径/dsh-session-find")
+plugin_manager(action="install_bundle", target="dsh-quick-find")
 ```
 
-装完即生效（`application: "applied"`），页面已打开的话刷新一次窗口（⌘R）最稳。
+想锁定版本就写 `dsh-quick-find@0.1.0`。装完 `application: "applied"` 即生效；页面已打开的话刷新一次窗口（⌘R）最稳。
 
 ### 方式 B：手写 profile 配置
 
@@ -55,30 +71,37 @@ profile 目录形如 `~/.dsh/profiles/<profile 名>/`，以 `desktop` 为例：
 
 ```bash
 cd ~/.dsh/profiles/desktop
-pnpm add /绝对路径/dsh-session-find        # 装进 profile 的 node_modules
+pnpm add dsh-quick-find
 ```
 
-在该 profile 的 `cordis.patch.yml` 里加一行，让 bundle 插入插件行：
+在 `cordis.patch.yml` 里插入插件行：
 
 ```yaml
 - insert:
     - id: session-find
-      name: dsh-session-find
+      name: dsh-quick-find
 ```
 
-再把 bundle 名登记进 `package.json` 的 `dsh.profile.bundles`：
+再把包名登记进 `package.json` 的 `dsh.profile.bundles`：
 
 ```json
 {
   "dsh": {
     "profile": {
-      "bundles": ["...", "dsh-session-find"]
+      "bundles": ["...", "dsh-quick-find"]
     }
   }
 }
 ```
 
-重启 DSH。卸载就反过来：从 `bundles` 里删掉、删掉 `cordis.patch.yml` 里那两行、`pnpm remove dsh-session-find`。
+重启 DSH。卸载：从 `bundles` 删掉、删掉 `cordis.patch.yml` 里那两行、`pnpm remove dsh-quick-find`。
+
+### 方式 C：从源码（开发用）
+
+```bash
+git clone https://github.com/xueliangGit/dsh-quick-find.git
+# 然后把该目录交给 plugin_manager 的 install_bundle（支持本地绝对路径）
+```
 
 ## 使用
 
@@ -86,16 +109,17 @@ pnpm add /绝对路径/dsh-session-find        # 装进 profile 的 node_modules
 |---|---|
 | 打开查找条 | `⌘F`（macOS）/ `Ctrl+F`（Windows、Linux） |
 | 关闭 | `Esc`，或点 `✕` |
-| 下一个命中 | `Enter` / `↓` / `↓` 按钮 |
-| 上一个命中 | `Shift+Enter` / `↑` / `↑` 按钮 |
+| 下一个命中 | `Enter` / `↓` |
+| 上一个命中 | `Shift+Enter` / `↑` |
 | 改键 | 设置 → 快捷键 → 搜「查找会话内容」 |
 
 - 也可以点**会话头部工具栏**里的放大镜按钮打开（不记得快捷键时用）。
 - 匹配**不区分大小写**（按当前 locale 做小写折叠）。
 - 计数显示 `当前/总数`，到末尾自动回到开头。
 - 状态提示：`先打开一个会话` / `当前会话还没有可查找的内容` / `没有匹配 · 只搜索界面里已加载的内容`。
+- 点击查找条外部不会关闭（避免误触后高亮突然消失），要关闭请用 `Esc` 或 `✕`。
 
-## 它怎么工作
+## 工作原理
 
 ```
 client.js  ──  window.__ModuleLoader__.load({ id, factory })
@@ -106,33 +130,32 @@ client.js  ──  window.__ModuleLoader__.load({ id, factory })
    └─ slots.register('conversation.session.header.utilities', order 90)  工具栏按钮
 ```
 
-匹配流程（全在页面里完成）：
+匹配流程（全部在页面里完成）：
 
-1. 找当前会话的滚动容器：`[data-conversation-scroll]`（取可见的那个）
-2. `TreeWalker` 遍历其中文本节点，跳过 `SCRIPT / STYLE / NOSCRIPT / TEXTAREA / INPUT`、空白节点
-3. 每个节点内 `indexOf` 找全部命中，`document.createRange()` 标记位置
+1. 取当前会话的滚动容器：`[data-conversation-scroll]`（选可见的那个）
+2. `TreeWalker` 遍历其中文本节点，跳过 `SCRIPT / STYLE / NOSCRIPT / TEXTAREA / INPUT` 与空白节点
+3. 每个节点内 `indexOf` 找全部命中，用 `document.createRange()` 标记位置
 4. 过滤不可达节点（`[hidden]` 内、`getClientRects()` 为空的）
-5. 用 **CSS Custom Highlight API** 上色：`::highlight(dsh-session-find)` 与 `::highlight(dsh-session-find-active)`
+5. 用 **CSS Custom Highlight API** 上色：`::highlight(dsh-session-find)`、`::highlight(dsh-session-find-active)`
 6. 跳转时用 `range.getBoundingClientRect()` 相对滚动容器算 `scrollTop`，把命中放到视野中间
 
-不依赖 `scrollIntoView`，所以不会把整页跟着抖；不修改对话 DOM，所以不会干扰 React 的渲染。
+不依赖 `scrollIntoView`（不会牵动整页），不修改对话 DOM（不干扰 React 渲染），不需要 host 侧能力（不用 session-query，也不消耗 token）。
 
 ## 限制（已知，且是设计取舍）
 
 1. **只搜已加载的内容。** 会话是虚拟列表，未滚动到的老轮次不在 DOM 里。想在很早的地方找，先往上滚一段让它加载出来再搜。
-2. **是文本匹配，不是序号跳转。** 对话 DOM 上没有 `data-seq` 这类钩子，插件无法"跳到第 N 轮"，只能"跳到第 N 个匹配"。工具栏按钮注册进了 `conversation.session.header.utilities`，但定位靠文本。
-3. **不支持正则 / 整词 / 区分大小写。** 需要的话在 `collectMatches()` 里换匹配器即可。
-4. **跨节点的短语搜不到。** 匹配按单个文本节点做，被标签拆开的连续文字（例如一段话里夹了行内代码）匹配不到整句。
-5. **命中上限 2000 处**，超出时提示"只搜索界面里已加载的内容"；防止超大会话卡顿。
+2. **文本匹配，不是序号跳转。** 对话 DOM 上没有 `data-seq` 之类钩子，插件无法"跳到第 N 轮"，只能"跳到第 N 个匹配"。
+3. **不支持正则 / 整词 / 区分大小写。** 需要就去用 `dsh-session-find`；或改 `collectMatches()` 里的匹配器自己加。
+4. **跨节点的短语搜不到。** 按单个文本节点匹配，被标签拆开的连续文字（例如句中夹了行内代码）匹配不到整句。
+5. **命中上限 2000 处**，超出时提示"只搜索界面里已加载的内容"，防止超大会话卡顿。
 6. **需要 Chromium 105+**（CSS Custom Highlight API）。Electron 桌面端满足。
-7. 点击查找条外部不会关闭，只能 `Esc` / `✕`（避免误触后高亮突然消失）。
-8. 内容异步加载（如滚动后插入新消息）不会自动重跑搜索，改一下查询词即可。
+7. 内容异步加载（滚动插入新消息）不会自动重跑搜索，改一下查询词即可。
 
 ## 开发
 
 ```
-dsh-session-find/
-├── package.json        # name / exports / dsh.client 声明
+dsh-quick-find/
+├── package.json        # name / exports / dsh.client / publishConfig
 ├── cordis.patch.yml    # bundle 插入的插件行
 ├── index.js            # host half：空 apply（bundle 需要一个 host 行）
 ├── client.js           # client half：全部实现（约 630 行，无构建步骤）
@@ -141,33 +164,45 @@ dsh-session-find/
 └── LICENSE
 ```
 
-约定（DSH 客户端插件的硬要求）：
+DSH 客户端插件的硬约束：
 
 - `client.js` 必须是 ModuleLoader 形态，**不能**用 `import` / `export`：
   ```js
   window.__ModuleLoader__.load({
-    id: 'dsh-session-find',
+    id: 'dsh-quick-find',
     factory(require) {
       const React = require('react');
       return { inject: ['slots'], apply(ctx) { /* ... */ } };
     },
   });
   ```
-- 所有副作用（样式、快捷键、槽位）都包在 `ctx.effect(...)` 里，返回值即清理函数。
+- 所有副作用（样式、快捷键、槽位）都包在 `ctx.effect(...)` 里，返回清理函数。
 - 主题色只用 `--dsw-*` 变量，别写死颜色，否则暗色模式会崩。
 
-调试技巧：
+自检与调试：
 
-- 确认客户端注册成功：检查 `shell.overlay` 与 `conversation.session.header.utilities` 的 occupant 里是否出现 `session-find`（DSH 内置的槽位检查器可查）。
-- 改完 `client.js` 后依赖 HMR 或刷新窗口（⌘R）生效；改 `package.json` 的 `dsh.client.inject` 需要重装 bundle。
-- 语法自检：`node --check client.js`（它不校验 ModuleLoader 的运行时契约，但能挡住大部分低级错误）。
+```bash
+node --check client.js        # 或 npm run check
+```
+
+- 确认客户端注册成功：查 `shell.overlay` 与 `conversation.session.header.utilities` 的 occupant 里是否出现 `session-find`（DSH 内置槽位检查器可查）。
+- 改 `client.js` 后靠 HMR 或刷新窗口（⌘R）生效；改 `package.json` 的 `dsh.client.inject` 需要重装 bundle。
+
+### 发布到 npm
+
+`publishConfig.registry` 已固定指向 `registry.npmjs.org`，所以即使本机默认 registry 是镜像源也不会发错地方：
+
+```bash
+npm login --registry=https://registry.npmjs.org/
+npm publish          # prepublishOnly 会先跑 node --check
+```
 
 ## Roadmap
 
-- [ ] 正则 / 整词 / 区分大小写开关
+- [ ] 正则 / 整词 / 区分大小写开关（可选，默认关闭，保持轻量）
 - [ ] 跨节点短语匹配
-- [ ] 命中列表侧栏（像编辑器的搜索结果面板）
-- [ ] 搜索未加载内容：按需逐段加载（需要 host 索引配合，会有延迟代价）
+- [ ] 命中列表侧栏
+- [ ] 未加载内容按需搜索（需 host 索引配合，会引入延迟，可能保持不做）
 
 欢迎 issue / PR。
 
@@ -181,4 +216,4 @@ dsh-session-find/
 
 An in-session find bar for DeepSeek Harness. Press `⌘F` (or `Ctrl+F`) inside a session, type, and jump between matches. Matching runs entirely in the page — no model call, no round trip, no token cost. Highlights use the CSS Custom Highlight API; navigation scrolls the conversation container directly without touching React's DOM.
 
-Install as a DSH bundle (`plugin_manager install_bundle <path>`, or add the row to your profile's `cordis.patch.yml`). Requires DSH `0.3.x`. Known limit: it only sees content the chat already rendered — scroll up to load older turns before searching them. MIT licensed.
+Install as a DSH bundle: `plugin_manager install_bundle dsh-quick-find`, or add the row to your profile's `cordis.patch.yml`. Requires DSH `0.3.x`. Known limit: it only sees content the chat already rendered — scroll up to load older turns before searching them. Needs a heavier search (regex, whole word, full history)? Use `dsh-session-find` or `dsh-find` instead. MIT licensed.

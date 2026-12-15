@@ -6,7 +6,7 @@
  * entirely in the page: no model call, no token cost, no round trip.
  */
 window.__ModuleLoader__.load({
-  id: 'dsh-session-find',
+  id: 'dsh-quick-find',
   factory(require) {
     'use strict';
 

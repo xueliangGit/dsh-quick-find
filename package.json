@@ -1,17 +1,17 @@
 {
-  "name": "dsh-session-find",
+  "name": "dsh-quick-find",
   "version": "0.1.0",
   "description": "In-conversation find bar for DeepSeek Harness: press ⌘F inside a session to locate text you or the model said earlier — pure DOM matching, no model calls, no token cost.",
   "type": "module",
   "license": "MIT",
   "author": "xueliangGit",
-  "homepage": "https://github.com/xueliangGit/dsh-session-find#readme",
+  "homepage": "https://github.com/xueliangGit/dsh-quick-find#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/xueliangGit/dsh-session-find.git"
+    "url": "git+https://github.com/xueliangGit/dsh-quick-find.git"
   },
   "bugs": {
-    "url": "https://github.com/xueliangGit/dsh-session-find/issues"
+    "url": "https://github.com/xueliangGit/dsh-quick-find/issues"
   },
   "keywords": [
     "dsh",
@@ -31,8 +31,13 @@
     "client.js",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
+  "scripts": {
+    "check": "node --check client.js && node --check index.js",
+    "prepublishOnly": "npm run check"
+  },
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
@@ -40,5 +45,8 @@
       "immediately": true,
       "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
     }
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
   }
 }
