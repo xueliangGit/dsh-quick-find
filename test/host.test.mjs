@@ -99,3 +99,59 @@ test('caseSensitive 下推：只认大小写完全一致的文本', async () => 
   assert.deepEqual(await run({ caseSensitive: true, wholeWord: true }), [2, 3])
   assert.deepEqual(await run({ caseSensitive: false }), [1, 2, 3])
 })
+
+test('ordinal：按命中处数累计，超长事件的多处命中各占一个下标', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: 'DSH 是什么，DSH 在哪', time: 1 },
+    { seq: 2, type: 'tool/result', surface: 'current', text: 'export DSH=1; DSH=2; DSH=3', time: 2 },
+    { seq: 3, type: 'assistant/message', surface: 'current', text: '最后再说一次 DSH', time: 3 },
+  ]
+  const handler = createEventsHandler(() => fakeSessionQuery(docs))
+  const response = await handler(new Request('http://local/api/dsh-quick-find/events', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's-1', query: 'DSH', includeTools: true }),
+  }))
+  const payload = await response.json()
+  // seq1 有两处 → 起点 0；seq2（工具输出）有三处 → 起点 2；seq3 一处 → 起点 5
+  assert.deepEqual(payload.items.map((item) => [item.seq, item.ordinal, item.occurrences]), [
+    [1, 0, 2],
+    [2, 2, 3],
+    [3, 5, 1],
+  ])
+  assert.equal(payload.total, 6)
+})
+
+test('ordinal：截断只砍条目，不砍下标（越靠后的条目下标仍准确）', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: 'aa aa aa', time: 1 },
+    { seq: 2, type: 'user/message', surface: 'current', text: 'aa', time: 2 },
+    { seq: 3, type: 'user/message', surface: 'current', text: 'aa', time: 3 },
+  ]
+  const handler = createEventsHandler(() => fakeSessionQuery(docs))
+  const response = await handler(new Request('http://local/api/dsh-quick-find/events', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's-1', query: 'aa', limit: 2 }),
+  }))
+  const payload = await response.json()
+  assert.deepEqual(payload.items.map((item) => item.seq), [1, 2])
+  assert.deepEqual(payload.items.map((item) => item.ordinal), [0, 3])
+  assert.equal(payload.hasMore, true)
+  assert.equal(payload.total, 5)
+})
+
+test('整词 + ordinal：只数整词命中', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: 'cat concatenate cat', time: 1 },
+    { seq: 2, type: 'user/message', surface: 'current', text: 'cats cat', time: 2 },
+  ]
+  const handler = createEventsHandler(() => fakeSessionQuery(docs))
+  const response = await handler(new Request('http://local/api/dsh-quick-find/events', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's-1', query: 'cat', wholeWord: true }),
+  }))
+  const payload = await response.json()
+  assert.deepEqual(payload.items.map((item) => [item.seq, item.ordinal, item.occurrences]), [
+    [1, 0, 2],
+    [2, 2, 1],
+  ])
+})

@@ -38,27 +38,36 @@ function compilePattern(query, caseSensitive = false) {
 }
 
 /**
- * 整词命中的左右边界校验：命中片段两侧不能再粘连词内字符。
- * 宿主过滤器只做子串匹配，整词语义得在这里补上；
- * 一段文本里第一个命中可能落在词中间，所以往后继续找，别一票否决整条事件。
+ * 数一段文本里有多少处命中，并给出第一处的位置。
+ *
+ * 这是"第几条命中"这套定位的地基：插件界面没有 seq 锚点，没法把 DOM 行
+ * 映射回事件序号，但可以保证"DOM 里的命中顺序 == seq 顺序"，于是只要知道
+ * 每条事件开头之前累计了多少处命中，就能用下标直接点到那一处。
  * @param text - 事件文本。
  * @param pattern - 已编译的查询正则（不带 g）。
- * @param caseSensitive - 是否区分大小写；决定扫描正则带不带 `i`。
- * @returns 是否存在一处整词命中。
+ * @param caseSensitive - 是否区分大小写。
+ * @param wholeWord - 是否只算整词命中。
+ * @returns 命中处数与第一处命中的下标（无命中时下标为 -1）。
  */
-function matchesWholeWord(text, pattern, caseSensitive = false) {
+function scanOccurrences(text, pattern, caseSensitive = false, wholeWord = false) {
   const scanner = new RegExp(pattern.source, caseSensitive ? 'g' : 'gi')
+  let count = 0
+  let first = -1
   let match = scanner.exec(text)
   while (match !== null) {
     const start = match.index
     const end = start + match[0].length
-    const leftOk = start === 0 || !WORD_CHAR.test(text[start - 1])
-    const rightOk = end >= text.length || !WORD_CHAR.test(text[end])
-    if (leftOk && rightOk) return true
+    const ok =
+      wholeWord === false ||
+      ((start === 0 || !WORD_CHAR.test(text[start - 1])) && (end >= text.length || !WORD_CHAR.test(text[end])))
+    if (ok) {
+      if (first < 0) first = start
+      count += 1
+    }
     scanner.lastIndex = start + Math.max(match[0].length, 1)
     match = scanner.exec(text)
   }
-  return false
+  return { count, first }
 }
 
 /**
@@ -125,25 +134,29 @@ export function createEventsHandler(getSessionQuery) {
     }
 
     const pattern = compilePattern(query, caseSensitive)
-    const items = []
-    let hasMore = false
+    const hits = []
     for (const doc of Array.isArray(docs) ? docs : []) {
       if (doc === null || typeof doc !== 'object') continue
       if (typeof doc.seq !== 'number' || !Number.isFinite(doc.seq)) continue
       if (doc.surface !== undefined && doc.surface !== 'current') continue
       const text = typeof doc.text === 'string' ? doc.text : ''
       if (text.trim() === '') continue
-      if (wholeWord ? !matchesWholeWord(text, pattern, caseSensitive) : !pattern.test(text)) continue
       if (!includeTools && doc.type !== 'user/message' && doc.type !== 'assistant/message') continue
-      if (items.length >= limit) {
-        hasMore = true
-        break
-      }
-      items.push({ seq: doc.seq, role: roleOf(doc.type), snippet: buildSnippet(text, pattern) })
+      const scan = scanOccurrences(text, pattern, caseSensitive, wholeWord)
+      if (scan.count === 0) continue
+      hits.push({ seq: doc.seq, role: roleOf(doc.type), snippet: buildSnippet(text, pattern), occurrences: scan.count })
     }
-    items.sort((left, right) => left.seq - right.seq)
+    hits.sort((left, right) => left.seq - right.seq)
+    // ordinal = 这条事件之前累计了多少处命中：界面按它直接点到"第几处"。
+    let cursor = 0
+    for (const hit of hits) {
+      hit.ordinal = cursor
+      cursor += hit.occurrences
+    }
+    const items = hits.slice(0, limit)
+    const hasMore = hits.length > limit
 
-    return json({ ok: true, items, hasMore, elapsedMs: Date.now() - startedAt })
+    return json({ ok: true, items, hasMore, total: cursor, elapsedMs: Date.now() - startedAt })
   }
 }
 

@@ -796,6 +796,9 @@ window.__ModuleLoader__.load({
       const urgentRef = React.useRef(false);
       const loadRef = React.useRef({ seq: null, promise: null });
       const targetSnippetRef = React.useRef(null);
+      // 宿主给的是"这条事件之前累计多少处命中"，比片段文本可靠得多：
+      // 一段超长工具输出里同一个片段会重复几十次，靠文本认只能认到第一处。
+      const targetOrdinalRef = React.useRef(null);
       const pendingRef = React.useRef(0);
 
       indexRef.current = index;
@@ -862,22 +865,43 @@ window.__ModuleLoader__.load({
         let frame = 0;
         let retried = false;
         /**
-         * 补历史落地后优先定位到"用户点的那条"：用它的片段文本去认 range。
-         * 片段太短（<4 字符）或认不出来就退回第一个匹配。
+         * 补历史落地后定位到"用户点的那条"。
+         *
+         * 首选序数：宿主给的 `ordinal` 是"这条事件之前累计了多少处命中"，
+         * 而 range 顺序与 seq 顺序一致，所以 `ranges[ordinal]` 就是那一处。
+         * 序数缺失或越界时退回片段文本匹配（片段太短或认不出来再退回第一处）。
          */
         const pickIndex = (ranges) => {
+          const ordinal = targetOrdinalRef.current;
           const target = targetSnippetRef.current;
-          if (typeof target !== 'string' || ranges.length === 0) return 0;
+          if (ranges.length === 0) return 0;
+          if (typeof target !== 'string') {
+            return typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length ? ordinal : 0;
+          }
           const longest = target
             .split('…')
             .map((part) => part.trim())
             .sort((left, right) => right.length - left.length)[0];
           const core = foldCase(typeof longest === 'string' ? longest : '');
-          if (core.length < 4) return 0;
+          if (core.length < 4) {
+            return typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length ? ordinal : 0;
+          }
           const textOf = (range) => {
             const node = range.startContainer;
             return foldCase(typeof node?.nodeValue === 'string' ? node.nodeValue : '');
           };
+          // 片段文本只能证明"这个节点里有这串字"，同一段命令重复几十遍时
+          // 每条历史都会命中同一个节点。所以先用序数落点，只在落点附近
+          // （±30 处）用片段做校验；对不上再回到老的片段顺序扫描。
+          if (typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length) {
+            if (textOf(ranges[ordinal]).includes(core)) return ordinal;
+            for (let step = 1; step <= 30; step += 1) {
+              const after = ordinal + step;
+              if (after < ranges.length && textOf(ranges[after]).includes(core)) return after;
+              const before = ordinal - step;
+              if (before >= 0 && textOf(ranges[before]).includes(core)) return before;
+            }
+          }
           for (let at = 0; at < ranges.length; at += 1) {
             if (textOf(ranges[at]).includes(core)) return at;
           }
@@ -1001,6 +1025,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         setLoadState({ seq: null, status: 'idle' });
         targetSnippetRef.current = null;
+        targetOrdinalRef.current = null;
       }, [query, sessionId]);
 
       // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
@@ -1262,10 +1287,13 @@ window.__ModuleLoader__.load({
         }, PENDING_TTL_MS);
       };
 
-      const openSeq = (seq, snippet) => {
+      const openSeq = (seq, snippet, ordinal) => {
         setActiveSeq(seq);
         // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
         targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
+        targetOrdinalRef.current =
+          typeof ordinal === 'number' && Number.isFinite(ordinal) ? ordinal : null;
+
         const window = readWindow();
         const action = locateAction(seq, window);
         if (action === 'head') {
@@ -1418,7 +1446,7 @@ window.__ModuleLoader__.load({
                   'data-active': String(activeSeq === hit.seq),
                   disabled: loading,
                   title: hit.role + ' · #' + hit.seq,
-                  onClick: () => openSeq(hit.seq, hit.snippet),
+                  onClick: () => openSeq(hit.seq, hit.snippet, hit.ordinal),
                 },
                 h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
                 snippetNode(hit),
