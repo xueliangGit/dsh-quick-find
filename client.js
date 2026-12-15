@@ -20,9 +20,11 @@ window.__ModuleLoader__.load({
     const MAX_MATCHES = 2000;
     const SEARCH_DELAY_MS = 90;
     const DEBOUNCE_GLOBAL_MS = 180;
+    const GLOBAL_TIMEOUT_MS = 5000;
     const ROUTE = '/api/dsh-quick-find/events';
     const PREF_KEY = 'dsh-quick-find.prefs';
     const WORD_CHAR = /[\p{L}\p{N}_]/u;
+    const DEFAULT_PREFS = { wholeWord: false, regex: false, includeTools: false, autoGlobal: true };
 
     const DICTS = {
       zh: {
@@ -36,6 +38,21 @@ window.__ModuleLoader__.load({
         none: '没有匹配',
         partial: '只搜索界面里已加载的内容',
         position: '{index}/{total}',
+        'group-loaded': '当前界面',
+        'group-events': '本会话历史',
+        'group-other': '其他会话',
+        prefs: '搜索选项',
+        whole: '整词',
+        regex: '正则',
+        'include-tools': '含工具输出',
+        'auto-global': '自动搜历史',
+        'global-loading': '正在搜历史…',
+        'global-failed': '历史检索不可用',
+        'global-empty': '历史上没有匹配',
+        'global-truncated': '仅显示前 {count} 条',
+        'bad-regex': '正则写错了，已停止搜索',
+        'go-load': '加载到 {seq} 附近',
+        'other-session': '其他会话',
       },
       en: {
         placeholder: 'Find in this conversation…',
@@ -48,6 +65,21 @@ window.__ModuleLoader__.load({
         none: 'No matches',
         partial: 'Matches loaded content only',
         position: '{index}/{total}',
+        'group-loaded': 'Current view',
+        'group-events': 'Session history',
+        'group-other': 'Other sessions',
+        prefs: 'Search options',
+        whole: 'Whole word',
+        regex: 'Regex',
+        'include-tools': 'Include tool output',
+        'auto-global': 'Auto history',
+        'global-loading': 'Searching history…',
+        'global-failed': 'History search unavailable',
+        'global-empty': 'No history match',
+        'global-truncated': 'Showing first {count}',
+        'bad-regex': 'Bad regex, search stopped',
+        'go-load': 'Load near {seq}',
+        'other-session': 'Other session',
       },
     };
 
@@ -153,6 +185,18 @@ window.__ModuleLoader__.load({
 }
 .dsh-find-trigger:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0, 0, 0, 0.06)); }
 .dsh-find-trigger:focus-visible { outline: 2px solid var(--dsw-focus-ring-color, #4a7dff); outline-offset: 1px; }
+.dsh-find-bar-wrap { display: flex; flex-direction: column; align-items: stretch; gap: 6px; max-height: 60vh; overflow: hidden; }
+.dsh-find-list { overflow: auto; max-height: 40vh; border-top: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.08)); padding-top: 4px; }
+.dsh-find-group { padding: 6px 6px 2px; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8c8c8c); }
+.dsh-find-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--dsw-radius-xs, 6px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.dsh-find-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06)); }
+.dsh-find-row[data-active='true'] { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.1)); }
+.dsh-find-seq { flex: 0 0 auto; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8c8c8c); font-variant-numeric: tabular-nums; }
+.dsh-find-snippet { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dsh-find-mark { background: var(--dsw-alias-bg-warning, #ffe08a); color: inherit; border-radius: 2px; }
+.dsh-find-toggles { display: flex; gap: 4px; padding: 0 2px; }
+.dsh-find-toggle { border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.12)); border-radius: 999px; background: transparent; color: var(--dsw-alias-label-secondary, #616161); font-size: 11px; line-height: 16px; padding: 1px 7px; cursor: pointer; }
+.dsh-find-toggle[data-on='true'] { background: var(--dsw-alias-brand-primary, #4a7dff); border-color: transparent; color: #fff; }
 `;
 
     function conversationScroller() {
@@ -300,44 +344,61 @@ window.__ModuleLoader__.load({
       return { inside, before, after, unknown };
     }
 
-    function collectMatches(query) {
-      const root = conversationScroller();
-      if (root === null) return { status: 'no-session', ranges: [], truncated: false, total: 0 };
-      const needle = query.toLocaleLowerCase();
-      if (needle === '') return { status: 'idle', ranges: [], truncated: false, total: 0 };
-      const ranges = [];
-      let truncated = false;
-      const nodes = collectTextNodes(root);
-      for (const node of nodes) {
-        const value = node.nodeValue;
-        if (value === null) continue;
-        const haystack = value.toLocaleLowerCase();
-        let from = 0;
-        const hits = [];
-        while (from <= haystack.length) {
-          const at = haystack.indexOf(needle, from);
-          if (at < 0) break;
-          hits.push(at);
-          from = at + Math.max(needle.length, 1);
-        }
-        if (hits.length === 0) continue;
-        if (!isReachable(node)) continue;
-        for (const at of hits) {
-          if (ranges.length >= MAX_MATCHES) {
-            truncated = true;
-            break;
-          }
-          const range = document.createRange();
-          range.setStart(node, at);
-          range.setEnd(node, at + needle.length);
-          ranges.push(range);
-        }
-        if (truncated) break;
+    /**
+     * 把任意存储值收敛成一份合法偏好。
+     * @param raw - 已 `JSON.parse` 的值，或 `null`。
+     * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
+     */
+    function normalizePrefs(raw) {
+      if (raw === null || typeof raw !== 'object') return { ...DEFAULT_PREFS };
+      return {
+        wholeWord: raw.wholeWord === true,
+        regex: raw.regex === true,
+        includeTools: raw.includeTools === true,
+        autoGlobal: raw.autoGlobal !== false,
+      };
+    }
+
+    /**
+     * 合并一次偏好改动；未知键丢弃，值按布尔收敛。
+     * @param base - 当前偏好（可残缺）。
+     * @param patch - 本次改动。
+     * @returns 合并后的完整偏好。
+     */
+    function mergePrefs(base, patch) {
+      const merged = normalizePrefs(base);
+      if (patch === null || typeof patch !== 'object') return merged;
+      for (const key of Object.keys(DEFAULT_PREFS)) {
+        if (!(key in patch)) continue;
+        merged[key] = key === 'autoGlobal' ? patch[key] !== false : patch[key] === true;
       }
-      if (ranges.length === 0) {
-        return { status: nodes.length === 0 ? 'empty' : 'none', ranges, truncated, total: 0 };
+      return merged;
+    }
+
+    /**
+     * 把片段按命中切段，供渲染 `<mark>`。
+     * @param snippet - 单行片段。
+     * @param query - 用户输入。
+     * @param options - `{ wholeWord, regex }`。
+     * @returns `{ text, hit }[]`；空串返回 `[]`，无命中返回单段。
+     */
+    function segmentSnippet(snippet, query, options = {}) {
+      const text = typeof snippet === 'string' ? snippet : '';
+      if (text === '') return [];
+      const matcher = compileMatcher(query, options);
+      if (matcher.kind !== 'literal' && matcher.kind !== 'regex') return [{ text, hit: false }];
+      const hits = matcher.find(text, 200);
+      if (hits.length === 0) return [{ text, hit: false }];
+      const segments = [];
+      let from = 0;
+      for (const [start, end] of hits) {
+        if (start < from) continue;
+        if (start > from) segments.push({ text: text.slice(from, start), hit: false });
+        segments.push({ text: text.slice(start, end), hit: true });
+        from = end;
       }
-      return { status: 'matches', ranges, truncated, total: ranges.length };
+      if (from < text.length) segments.push({ text: text.slice(from), hit: false });
+      return segments;
     }
 
     function highlightRegistry() {
@@ -431,24 +492,132 @@ window.__ModuleLoader__.load({
       h('path', { d: 'M4 4l8 8M12 4l-8 8', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' }),
     );
 
+    /**
+     * 读偏好，损坏时回默认。
+     * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
+     */
+    function loadPrefs() {
+      try {
+        const raw = window.localStorage.getItem(PREF_KEY);
+        if (raw === null) return { ...DEFAULT_PREFS };
+        return normalizePrefs(JSON.parse(raw));
+      } catch (error) {
+        return { ...DEFAULT_PREFS };
+      }
+    }
+
+    /**
+     * 写偏好；隐私模式下写不进去也不影响搜索。
+     * @param prefs - 完整偏好。
+     */
+    function savePrefs(prefs) {
+      try {
+        window.localStorage.setItem(PREF_KEY, JSON.stringify(prefs));
+      } catch (error) {
+        /* 写不进去就只留内存态 */
+      }
+    }
+
+    /**
+     * 全局事件搜索：停顿 180ms 后发一次请求，输入变化即中止上一个。
+     * 只在防抖回调里发请求；`manualTick` 变化（⌘Enter）时立刻发。
+     * @param options - `{ sessionId, query, includeTools, enabled, manualTick, urgentRef }`。
+     * @returns `{ status, hits, hasMore, elapsedMs }`，失败时 `status: 'failed'`。
+     */
+    function useEventSearch(options) {
+      const { sessionId, query, includeTools, enabled, manualTick, urgentRef } = options;
+      const [state, setState] = React.useState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
+      React.useEffect(() => {
+        if (!enabled || typeof sessionId !== 'string' || sessionId === '' || query.trim().length < 2) {
+          setState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
+          return undefined;
+        }
+        const urgent = urgentRef !== undefined && urgentRef.current === true;
+        if (urgentRef !== undefined) urgentRef.current = false;
+        const controller = new AbortController();
+        let cancelled = false;
+        let timedOut = false;
+        let watchdog = null;
+        setState((current) => ({ status: 'loading', hits: current.hits, hasMore: false, elapsedMs: 0 }));
+        const timer = window.setTimeout(
+          () => {
+            watchdog = window.setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, GLOBAL_TIMEOUT_MS);
+            fetch(ROUTE, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ sessionId, query, includeTools }),
+              signal: controller.signal,
+            })
+              .then((response) => {
+                if (!response.ok) throw new Error('HTTP ' + response.status);
+                return response.json();
+              })
+              .then((payload) => {
+                if (cancelled) return;
+                if (watchdog !== null) window.clearTimeout(watchdog);
+                setState({
+                  status: 'ready',
+                  hits: Array.isArray(payload?.items) ? payload.items : [],
+                  hasMore: payload?.hasMore === true,
+                  elapsedMs: typeof payload?.elapsedMs === 'number' ? payload.elapsedMs : 0,
+                });
+              })
+              .catch((error) => {
+                if (cancelled) return;
+                if (controller.signal.aborted && !timedOut) return;
+                if (watchdog !== null) window.clearTimeout(watchdog);
+                // 只在结果区降级，不抛给查找条
+                setState({ status: 'failed', hits: [], hasMore: false, elapsedMs: 0, message: String(error?.message ?? error) });
+              });
+          },
+          urgent ? 0 : DEBOUNCE_GLOBAL_MS,
+        );
+        return () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+          if (watchdog !== null) window.clearTimeout(watchdog);
+          controller.abort();
+        };
+      }, [sessionId, query, includeTools, enabled, manualTick]);
+      return state;
+    }
+
     function FindBar(props) {
       const t = props.t;
+      const sessionId =
+        typeof props.sessionId === 'string' && props.sessionId !== ''
+          ? props.sessionId
+          : typeof props.resolveSessionId === 'function'
+            ? props.resolveSessionId()
+            : null;
       const [open, setOpen] = React.useState(false);
       const [query, setQuery] = React.useState('');
-      const [state, setState] = React.useState({ status: 'idle', total: 0, truncated: false });
+      const [prefs, setPrefs] = React.useState(loadPrefs);
+      const [local, setLocal] = React.useState({ status: 'idle', total: 0, truncated: false });
       const [index, setIndex] = React.useState(0);
       const [geometry, setGeometry] = React.useState(null);
+      const [activeSeq, setActiveSeq] = React.useState(null);
+      const [manualTick, setManualTick] = React.useState(0);
 
       const rangesRef = React.useRef([]);
       const indexRef = React.useRef(0);
       const inputRef = React.useRef(null);
-      const scrollerRef = React.useRef(null);
+      const urgentRef = React.useRef(false);
 
       indexRef.current = index;
 
       React.useEffect(() => {
         const listener = () => setOpen(true);
         openListeners.add(listener);
+        const pending = window.sessionStorage.getItem('dsh-quick-find.pending');
+        if (pending !== null && pending !== '') {
+          window.sessionStorage.removeItem('dsh-quick-find.pending');
+          setQuery(pending);
+          setOpen(true);
+        }
         return () => {
           openListeners.delete(listener);
         };
@@ -458,7 +627,7 @@ window.__ModuleLoader__.load({
         setOpen(false);
         clearHighlights();
         rangesRef.current = [];
-        setState({ status: 'idle', total: 0, truncated: false });
+        setLocal({ status: 'idle', total: 0, truncated: false });
         setIndex(0);
       }, []);
 
@@ -491,18 +660,73 @@ window.__ModuleLoader__.load({
         let cancelled = false;
         const timer = window.setTimeout(() => {
           if (cancelled) return;
-          const result = collectMatches(query);
-          rangesRef.current = result.ranges;
-          setState({ status: result.status, total: result.total, truncated: result.truncated });
+          const matcher = compileMatcher(query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+          const root = conversationScroller();
+          if (root === null) {
+            rangesRef.current = [];
+            setLocal({ status: 'no-session', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          if (matcher.kind === 'idle') {
+            rangesRef.current = [];
+            setLocal({ status: 'idle', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          if (matcher.kind === 'error') {
+            rangesRef.current = [];
+            setLocal({ status: 'bad-regex', total: 0, truncated: false });
+            clearHighlights();
+            return;
+          }
+          const ranges = [];
+          let truncated = false;
+          const nodes = collectTextNodes(root);
+          for (const node of nodes) {
+            const value = node.nodeValue;
+            if (value === null) continue;
+            const hits = matcher.find(value);
+            if (hits.length === 0) continue;
+            if (!isReachable(node)) continue;
+            for (const [start, end] of hits) {
+              if (ranges.length >= MAX_MATCHES) {
+                truncated = true;
+                break;
+              }
+              const range = document.createRange();
+              range.setStart(node, start);
+              range.setEnd(node, end);
+              ranges.push(range);
+            }
+            if (truncated) break;
+          }
+          rangesRef.current = ranges;
+          setLocal({ status: ranges.length === 0 ? (nodes.length === 0 ? 'empty' : 'none') : 'matches', total: ranges.length, truncated });
           setIndex(0);
-          paintHighlights(result.ranges, 0);
-          if (result.ranges.length > 0) revealRange(result.ranges[0]);
+          paintHighlights(ranges, 0);
+          if (ranges.length > 0) revealRange(ranges[0]);
         }, SEARCH_DELAY_MS);
         return () => {
           cancelled = true;
           window.clearTimeout(timer);
         };
-      }, [open, query]);
+      }, [open, query, prefs.wholeWord, prefs.regex]);
+
+      const events = useEventSearch({
+        sessionId,
+        query,
+        includeTools: prefs.includeTools,
+        enabled: open && prefs.autoGlobal,
+        manualTick,
+        urgentRef,
+      });
+
+      const refresh = React.useCallback((next) => {
+        const merged = mergePrefs(prefs, next);
+        setPrefs(merged);
+        savePrefs(merged);
+      }, [prefs]);
 
       const move = React.useCallback((delta) => {
         const ranges = rangesRef.current;
@@ -534,6 +758,13 @@ window.__ModuleLoader__.load({
           close();
           return;
         }
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+          // 手动触发一次全局检索，跳过防抖等待
+          event.preventDefault();
+          urgentRef.current = true;
+          setManualTick((tick) => tick + 1);
+          return;
+        }
         if (event.key === 'Enter') {
           event.preventDefault();
           move(event.shiftKey ? -1 : 1);
@@ -552,80 +783,131 @@ window.__ModuleLoader__.load({
         event.stopPropagation();
       };
 
-      const shown = state.total === 0 ? '' : t('position', { index: index + 1, total: state.total });
+      const openSeq = (seq) => {
+        setActiveSeq(seq);
+        if (typeof props.onLocate === 'function') props.onLocate(seq);
+      };
+
+      const shown = local.total === 0 ? '' : t('position', { index: index + 1, total: local.total });
       const hint =
-        state.status === 'no-session'
+        local.status === 'no-session'
           ? t('no-session')
-          : state.status === 'empty'
+          : local.status === 'empty'
             ? t('empty')
-            : state.status === 'none'
-              ? `${t('none')} · ${t('partial')}`
-              : state.truncated
-                ? t('partial')
-                : null;
+            : local.status === 'none'
+              ? t('none')
+              : local.status === 'bad-regex'
+                ? t('bad-regex')
+                : local.truncated
+                  ? t('partial')
+                  : null;
 
       const style = {
         top: (geometry === null ? 64 : geometry.top) + 'px',
         right: (geometry === null ? 16 : geometry.right) + 'px',
-        width: (geometry === null ? 320 : geometry.width) + 'px',
+        width: (geometry === null ? 420 : Math.max(360, geometry.width)) + 'px',
+      };
+
+      const toggle = (key, label) =>
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-find-toggle',
+            'data-on': String(prefs[key] === true),
+            'aria-pressed': String(prefs[key] === true),
+            onClick: () => refresh({ [key]: prefs[key] !== true }),
+          },
+          label,
+        );
+
+      const snippetNode = (hit) => {
+        const segments = segmentSnippet(hit.snippet, query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
+        if (segments.length <= 1) return h('span', { className: 'dsh-find-snippet' }, hit.snippet);
+        return h(
+          'span',
+          { className: 'dsh-find-snippet' },
+          segments.map((segment, position) =>
+            segment.hit ? h('mark', { key: 'm' + position, className: 'dsh-find-mark' }, segment.text) : segment.text,
+          ),
+        );
+      };
+
+      const rowsForEvents = () => {
+        if (events.status === 'loading' && events.hits.length === 0) {
+          return [h('div', { className: 'dsh-find-group', key: 'loading' }, t('global-loading'))];
+        }
+        if (events.status === 'failed') {
+          // 降级为一行提示：不展示原始错误，不影响已渲染层
+          return [h('div', { className: 'dsh-find-group', key: 'failed' }, t('global-failed'))];
+        }
+        if (events.status === 'ready' && events.hits.length === 0) {
+          return [h('div', { className: 'dsh-find-group', key: 'empty' }, t('global-empty'))];
+        }
+        const rows = events.hits.map((hit) =>
+          h(
+            'button',
+            {
+              type: 'button',
+              key: 'seq-' + hit.seq,
+              className: 'dsh-find-row',
+              'data-active': String(activeSeq === hit.seq),
+              title: hit.role + ' · #' + hit.seq,
+              onClick: () => openSeq(hit.seq),
+            },
+            h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
+            snippetNode(hit),
+          ),
+        );
+        if (events.hasMore) {
+          rows.push(h('div', { className: 'dsh-find-group', key: 'more' }, t('global-truncated', { count: events.hits.length })));
+        }
+        return rows;
       };
 
       const bar = h(
         'div',
         {
-          className: 'dsh-find-root',
+          className: 'dsh-find-root dsh-find-bar-wrap',
           role: 'search',
           'aria-label': t('trigger'),
           style,
           onPointerDown: (event) => event.stopPropagation(),
         },
-        h('span', { 'aria-hidden': 'true', style: { display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } }, IconSearch),
-        h('input', {
-          ref: inputRef,
-          className: 'dsh-find-input',
-          type: 'text',
-          value: query,
-          placeholder: t('placeholder'),
-          spellCheck: false,
-          autoComplete: 'off',
-          onChange: (event) => setQuery(event.target.value),
-          onKeyDown: onInputKeyDown,
-        }),
-        h('span', { className: 'dsh-find-count' }, shown),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('previous'),
-            'aria-label': t('previous'),
-            disabled: state.total === 0,
-            onClick: () => move(-1),
-          },
-          IconArrow('up'),
+          'div',
+          { style: { display: 'flex', alignItems: 'center', gap: '2px' } },
+          h('span', { 'aria-hidden': 'true', style: { display: 'grid', placeItems: 'center', color: 'var(--dsw-alias-label-tertiary)' } }, IconSearch),
+          h('input', {
+            ref: inputRef,
+            className: 'dsh-find-input',
+            type: 'text',
+            value: query,
+            placeholder: t('placeholder'),
+            spellCheck: false,
+            autoComplete: 'off',
+            'aria-label': t('trigger'),
+            onChange: (event) => setQuery(event.target.value),
+            onKeyDown: onInputKeyDown,
+          }),
+          h('span', { className: 'dsh-find-count' }, shown),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('previous'), 'aria-label': t('previous'), disabled: local.total === 0, onClick: () => move(-1) }, IconArrow('up')),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('next'), 'aria-label': t('next'), disabled: local.total === 0, onClick: () => move(1) }, IconArrow('down')),
+          h('button', { type: 'button', className: 'dsh-find-button', title: t('close'), 'aria-label': t('close'), onClick: close }, IconClose),
         ),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('next'),
-            'aria-label': t('next'),
-            disabled: state.total === 0,
-            onClick: () => move(1),
-          },
-          IconArrow('down'),
+          'div',
+          { className: 'dsh-find-toggles', role: 'group', 'aria-label': t('prefs') },
+          toggle('wholeWord', t('whole')),
+          toggle('regex', t('regex')),
+          toggle('includeTools', t('include-tools')),
+          toggle('autoGlobal', t('auto-global')),
         ),
         h(
-          'button',
-          {
-            type: 'button',
-            className: 'dsh-find-button',
-            title: t('close'),
-            'aria-label': t('close'),
-            onClick: close,
-          },
-          IconClose,
+          'div',
+          { className: 'dsh-find-list', role: 'list' },
+          h('div', { className: 'dsh-find-group' }, t('group-loaded') + ' · ' + String(local.total)),
+          rowsForEvents(),
         ),
         hint === null ? null : h('div', { className: 'dsh-find-hint' }, hint),
       );
@@ -727,8 +1009,43 @@ window.__ModuleLoader__.load({
         }, 'session-find: keydown');
       }
 
+      // sessionId 优先读 DOM 属性（宿主自己在 stop-shortcut 里也是这么读的），
+      // 取不到再退回 uiSession 当前绑定的 key（hero/首页态 DOM 上没有该属性）。
+      const readSessionId = () => {
+        const holder =
+          (conversationScroller() ?? document.querySelector(SCOPES))?.closest('[data-conversation-session]') ?? null;
+        const value = holder === null ? undefined : holder.dataset.conversationSession;
+        if (typeof value === 'string' && value !== '') return value;
+        try {
+          const uiSession = typeof ctx.get === 'function' ? ctx.get('uiSession') : undefined;
+          const key = uiSession?.adapter?.current?.getSnapshot?.()?.key;
+          return typeof key === 'string' && key !== '' ? key : null;
+        } catch (error) {
+          return null;
+        }
+      };
+
+      // 点历史命中：把该 seq 之前的历史分页补进窗口（ISession.loadThrough），
+      // 随后由已渲染层重新匹配高亮。任何失败都只留一条 info，不影响查找条。
+      const onLocate = (seq) => {
+        const sessionId = readSessionId();
+        try {
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const session = sessionId === null ? undefined : sessions?.binding?.(sessionId)?.session;
+          if (typeof session?.loadThrough === 'function') {
+            void session.loadThrough(seq);
+            return;
+          }
+        } catch (error) {
+          /* 定位失败不影响其他命中 */
+        }
+        console.info('dsh-quick-find: hit at seq', seq);
+      };
+
       ctx.slots.inject('shell.overlay', () =>
-        ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () => h(FindBar, { t })),
+        ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () =>
+          h(FindBar, { t, sessionId: readSessionId(), resolveSessionId: readSessionId, onLocate }),
+        ),
       );
 
       ctx.slots.inject('conversation.session.header.utilities', () =>
@@ -740,9 +1057,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots'],
+      inject: ['slots', 'uiSession'],
       apply,
-      __test: { compileMatcher, foldCase, splitByWindow },
+      __test: { compileMatcher, foldCase, splitByWindow, normalizePrefs, mergePrefs, segmentSnippet },
     };
   },
 });
