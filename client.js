@@ -76,6 +76,7 @@ window.__ModuleLoader__.load({
         'load-no-window': '读不到会话窗口，无法确认这条历史的位置',
         'load-head': '已到最早的历史，无法再加载',
         'load-slow': '历史加载较慢，仍在进行…',
+        occurrences: '{count} 处',
         'load-at-head': '已到最早',
         'group-other': '其他会话',
         'other-session': '其他会话',
@@ -120,6 +121,7 @@ window.__ModuleLoader__.load({
         'load-no-window': 'Cannot read the session window, so that position is unconfirmed',
         'load-head': 'Already at the start of history',
         'load-slow': 'History is still loading…',
+        occurrences: '{count} hits',
         'load-at-head': 'At start',
         'group-other': 'Other sessions',
         'other-session': 'Other session',
@@ -965,6 +967,15 @@ window.__ModuleLoader__.load({
           setIndex(pick);
           paintHighlights(ranges, pick);
           if (ranges.length > 0) revealRange(ranges[pick]);
+          if (targetOrdinalRef.current !== null || targetSnippetRef.current !== null) {
+            // 跳转调试用：落点到底是"按序数"还是"按片段"一眼可见
+            console.info('dsh-quick-find: jump', {
+              ordinal: targetOrdinalRef.current,
+              picked: pick,
+              ranges: ranges.length,
+              snippet: targetSnippetRef.current === null ? null : targetSnippetRef.current.slice(0, 40),
+            });
+          }
           if (ranges.length === 0 && reloadTick > 0 && retried === false) {
             // 补进来的历史可能还没 commit：下一帧再看一次，只补一次，避免空转
             retried = true;
@@ -1450,6 +1461,9 @@ window.__ModuleLoader__.load({
                 },
                 h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
                 snippetNode(hit),
+                typeof hit.occurrences === 'number' && hit.occurrences > 1
+                  ? h('span', { className: 'dsh-find-seq' }, t('occurrences', { count: hit.occurrences }))
+                  : null,
                 label === null ? null : h('span', { className: 'dsh-find-seq' }, label),
               ),
             );
