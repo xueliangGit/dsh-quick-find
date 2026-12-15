@@ -193,6 +193,8 @@ window.__ModuleLoader__.load({
 
     /**
      * 逐 UTF-16 单元小写化，保证下标与原文一一对应。
+     * 只折叠"小写化后长度不变"的字符，所以 `İ`→`i̇` 这类长度变化的字符、
+     * 以及非 BMP 的大小写对（`𐐀`/`𐐨`）不折叠；下标对齐不受影响。
      * @param text - 原文。
      * @returns 等长的小写副本。
      */
@@ -212,7 +214,7 @@ window.__ModuleLoader__.load({
      * @param options - `{ wholeWord, regex }`。
      * @returns `{ kind, error?, find(text, limit?) }`，`find` 返回 `[start, end][]`。
      */
-    function compileMatcher(query, options) {
+    function compileMatcher(query, options = {}) {
       const wholeWord = options.wholeWord === true;
       const trimmed = query.trim();
       if (trimmed === '') return { kind: 'idle', find: () => [] };
@@ -232,9 +234,13 @@ window.__ModuleLoader__.load({
             while (match !== null && hits.length < limit) {
               const length = match[0].length;
               if (length === 0) {
-                pattern.lastIndex += 1;
+                pattern.lastIndex = match.index + (text.codePointAt(match.index) > 0xffff ? 2 : 1);
               } else {
-                hits.push([match.index, match.index + length]);
+                const start = match.index;
+                const end = start + length;
+                const leftOk = !wholeWord || start === 0 || !WORD_CHAR.test(text[start - 1]);
+                const rightOk = !wholeWord || end >= text.length || !WORD_CHAR.test(text[end]);
+                if (leftOk && rightOk) hits.push([start, end]);
               }
               match = pattern.exec(text);
             }

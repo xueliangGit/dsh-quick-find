@@ -52,3 +52,16 @@ test('正则：零宽匹配不会死循环', async () => {
   const hits = compileMatcher('a*', { regex: true }).find('bbb', 10)
   assert.ok(Array.isArray(hits))
 })
+
+test('正则：零宽匹配在代理对上仍能前进（不死循环）', async () => {
+  const { compileMatcher } = await loadClient()
+  const hits = compileMatcher('a*', { regex: true }).find('😀b', 5)
+  assert.ok(Array.isArray(hits))
+  assert.ok(hits.length <= 5)
+})
+
+test('正则与整词同开时，整词边界仍然生效', async () => {
+  const { compileMatcher } = await loadClient()
+  const hits = compileMatcher('cat', { regex: true, wholeWord: true }).find('concatenate cat')
+  assert.deepEqual(hits, [[12, 15]])
+})

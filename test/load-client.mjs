@@ -3,6 +3,12 @@
 // client.js 是 ESM 单文件入口，import() 在同一进程内只求值一次；
 // 若不缓存，同一测试文件里第二次调用会拿到 null 的 registered。
 let cached = null;
+let instance = 0;
+
+/** 清空缓存，让下一次 loadClient() 重新求值一份干净的 client.js。 */
+export function resetClient() {
+  cached = null;
+}
 
 export async function loadClient() {
   if (cached !== null) return cached;
@@ -23,8 +29,12 @@ export async function loadClient() {
     useCallback: (fn) => fn,
     useMemo: (fn) => fn(),
   }
-  const url = new URL('../client.js', import.meta.url).href
-  await import(url)
+  // 带 instance 参数避开 ESM 模块缓存，resetClient() 之后才能真的拿到新实例。
+  const url = new URL('../client.js', import.meta.url)
+  url.searchParams.set('instance', String(instance))
+  instance += 1
+  await import(url.href)
+  if (registered === null) throw new Error('client.js did not register a module')
   const mod = registered.factory((name) => {
     if (name === 'react') return React
     if (name === 'react-dom') return { createPortal: (node) => node }
