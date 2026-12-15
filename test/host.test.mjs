@@ -63,3 +63,16 @@ test('sessionQuery 不可用返回 501', async () => {
   }))
   assert.equal(response.status, 501)
 })
+test('wholeWord: true 时 concatenate 不命中、` cat ` 命中', async () => {
+  const docs = [
+    { seq: 1, type: 'user/message', surface: 'current', text: 'concatenate', time: 1 },
+    { seq: 2, type: 'user/message', surface: 'current', text: 'a cat sat', time: 2 },
+  ]
+  const handler = createEventsHandler(() => fakeSessionQuery(docs))
+  const response = await handler(new Request('http://local/x', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId: 's-1', query: 'cat', wholeWord: true }),
+  }))
+  const payload = await response.json()
+  assert.deepEqual(payload.items.map((item) => item.seq), [2])
+})

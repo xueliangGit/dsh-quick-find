@@ -15,6 +15,9 @@ const MAX_QUERY_LENGTH = 200
 const MAX_LIMIT = 200
 const SNIPPET_CHARS = 120
 
+/** 与 client 侧 matcher 同义的"词内字符"：字母、数字、下划线。 */
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+
 function json(body, status = 200) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store' } })
 }
@@ -27,6 +30,29 @@ function fail(code, message, status = 400) {
 function compilePattern(query) {
   const escaped = query.split(/\s+/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   return new RegExp(escaped.join('\\s+'), 'i')
+}
+
+/**
+ * 整词命中的左右边界校验：命中片段两侧不能再粘连词内字符。
+ * 宿主过滤器只做子串匹配，整词语义得在这里补上；
+ * 一段文本里第一个命中可能落在词中间，所以往后继续找，别一票否决整条事件。
+ * @param text - 事件文本。
+ * @param pattern - 已编译的查询正则（不带 g）。
+ * @returns 是否存在一处整词命中。
+ */
+function matchesWholeWord(text, pattern) {
+  const scanner = new RegExp(pattern.source, 'gi')
+  let match = scanner.exec(text)
+  while (match !== null) {
+    const start = match.index
+    const end = start + match[0].length
+    const leftOk = start === 0 || !WORD_CHAR.test(text[start - 1])
+    const rightOk = end >= text.length || !WORD_CHAR.test(text[end])
+    if (leftOk && rightOk) return true
+    scanner.lastIndex = start + Math.max(match[0].length, 1)
+    match = scanner.exec(text)
+  }
+  return false
 }
 
 /**
@@ -71,6 +97,7 @@ export function createEventsHandler(getSessionQuery) {
       return fail('dsh-quick-find/bad-request', 'query must be 1-' + MAX_QUERY_LENGTH + ' characters')
     }
     const includeTools = body?.includeTools === true
+    const wholeWord = body?.wholeWord === true
     const requested = Number(body?.limit)
     const limit = Number.isFinite(requested) ? Math.max(1, Math.min(MAX_LIMIT, Math.floor(requested))) : 50
 
@@ -99,7 +126,7 @@ export function createEventsHandler(getSessionQuery) {
       if (doc.surface !== undefined && doc.surface !== 'current') continue
       const text = typeof doc.text === 'string' ? doc.text : ''
       if (text.trim() === '') continue
-      if (!pattern.test(text)) continue
+      if (wholeWord ? !matchesWholeWord(text, pattern) : !pattern.test(text)) continue
       if (!includeTools && doc.type !== 'user/message' && doc.type !== 'assistant/message') continue
       if (items.length >= limit) {
         hasMore = true

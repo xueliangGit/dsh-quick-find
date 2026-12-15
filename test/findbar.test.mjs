@@ -68,3 +68,21 @@ test('片段高亮：整词只标记整词命中', async () => {
     { text: 'cat', hit: true },
   ])
 })
+test('全局层延迟：⌘Enter 不受「自动搜历史」开关影响（B1）', async () => {
+  const { globalDelay } = await loadClient()
+  // 关了自动检索，手动触发仍然 0ms 直发
+  assert.equal(globalDelay({ urgent: true, autoGlobal: false, regex: false }), 0)
+  assert.equal(globalDelay({ urgent: true, autoGlobal: true, regex: false }), 0)
+})
+
+test('全局层延迟：自动检索走 180ms，关闭时按兵不动', async () => {
+  const { globalDelay } = await loadClient()
+  assert.equal(globalDelay({ urgent: false, autoGlobal: true, regex: false }), 180)
+  assert.equal(globalDelay({ urgent: false, autoGlobal: false, regex: false }), null)
+})
+
+test('全局层延迟：正则态彻底禁用历史检索', async () => {
+  const { globalDelay } = await loadClient()
+  assert.equal(globalDelay({ urgent: true, autoGlobal: true, regex: true }), null)
+  assert.equal(globalDelay({}), null)
+})
