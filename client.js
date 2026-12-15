@@ -650,6 +650,22 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 「其他会话」这一层要不要发请求。
+     *
+     * 它与会话内历史层共用宿主的字面量通道（`sessions.search`），所以判据必须一致：
+     * 正则态下历史层已经暂停，这里若照发，正则源码会被当字面量去搜
+     * —— `err\d+` 搜出 0 条、`.*` 近乎全量命中，语义正好相反。
+     * @param options - `{ open, autoGlobal, regex, query }`。
+     * @returns 是否发请求。
+     */
+    function shouldSearchOthers(options = {}) {
+      if (options.open !== true) return false;
+      if (options.autoGlobal !== true) return false;
+      if (options.regex === true) return false;
+      return typeof options.query === 'string' && options.query.trim().length >= 2;
+    }
+
+    /**
      * 全局事件搜索：停顿 180ms 后发一次请求，输入变化即中止上一个。
      * 只在防抖回调里发请求；`manualTick` 变化（⌘Enter）时立刻发。
      * @param options - `{ sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef }`。
@@ -968,7 +984,8 @@ window.__ModuleLoader__.load({
 
       // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
       React.useEffect(() => {
-        if (!open || prefs.autoGlobal !== true || query.trim().length < 2) {
+        // 正则态一并暂停：这一层同样只支持字面量，别把正则源码当字面量丢给 sessions.search
+        if (!shouldSearchOthers({ open, autoGlobal: prefs.autoGlobal, regex: prefs.regex, query })) {
           setOthers([]);
           return undefined;
         }
@@ -1013,7 +1030,7 @@ window.__ModuleLoader__.load({
           window.clearTimeout(timer);
           controller.abort();
         };
-      }, [open, query, prefs.autoGlobal, sessionId, props.getSessions]);
+      }, [open, query, prefs.autoGlobal, prefs.regex, sessionId, props.getSessions]);
 
       const refresh = React.useCallback((next) => {
         const merged = mergePrefs(prefs, next);
@@ -1382,7 +1399,11 @@ window.__ModuleLoader__.load({
             rows.push(note('more', t('global-truncated', { count: events.hits.length })));
           }
         }
-        if (others.length > 0) {
+        if (prefs.regex === true) {
+          // 正则态下这一层也暂停（不该悄悄按字面量搜正则源码）；
+          // 并成一行，复用会话内历史层那句说明，不再重复一行相同文案
+          rows.push(note('other-literal-only', t('group-other') + ' · ' + t('global-literal-only')));
+        } else if (others.length > 0) {
           rows.push(h('div', { className: 'dsh-find-group', role: 'listitem', key: 'other-title' }, t('group-other')));
           for (const item of others.slice(0, 10)) {
             rows.push(
@@ -1684,6 +1705,7 @@ window.__ModuleLoader__.load({
         segmentSnippet,
         globalDelay,
         globalFailureStatus,
+        shouldSearchOthers,
       },
     };
   },

@@ -131,3 +131,17 @@ test('偏好：caseSensitive 进默认值，缺失时为 false', async () => {
   assert.equal(normalizePrefs({ caseSensitive: 'yes' }).caseSensitive, false)
   assert.equal(mergePrefs({ wholeWord: true }, { caseSensitive: true }).caseSensitive, true)
 })
+
+test('其他会话层：正则开着就不发请求（与会话内历史层同一判据）', async () => {
+  const { shouldSearchOthers } = await loadClient()
+  const base = { open: true, autoGlobal: true, query: 'error' }
+  assert.equal(shouldSearchOthers({ ...base, regex: false }), true)
+  // 正则源码会被当字面量搜（`err\d+` 0 条、`.*` 近乎全量），必须暂停
+  assert.equal(shouldSearchOthers({ ...base, regex: true }), false)
+  // 其余门控保持原样
+  assert.equal(shouldSearchOthers({ ...base, regex: false, open: false }), false)
+  assert.equal(shouldSearchOthers({ ...base, regex: false, autoGlobal: false }), false)
+  assert.equal(shouldSearchOthers({ ...base, regex: false, query: ' a ' }), false)
+  assert.equal(shouldSearchOthers({ ...base, regex: false, query: undefined }), false)
+  assert.equal(shouldSearchOthers(), false)
+})
