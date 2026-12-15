@@ -1,0 +1,44 @@
+{
+  "name": "dsh-session-find",
+  "version": "0.1.0",
+  "description": "In-conversation find bar for DeepSeek Harness: press ⌘F inside a session to locate text you or the model said earlier — pure DOM matching, no model calls, no token cost.",
+  "type": "module",
+  "license": "MIT",
+  "author": "xueliangGit",
+  "homepage": "https://github.com/xueliangGit/dsh-session-find#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xueliangGit/dsh-session-find.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xueliangGit/dsh-session-find/issues"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "find",
+    "search",
+    "conversation",
+    "client-plugin"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
+    }
+  }
+}
