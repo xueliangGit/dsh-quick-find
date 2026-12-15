@@ -1763,6 +1763,16 @@ window.__ModuleLoader__.load({
       };
 
       // seq → DOM 锚点。uiConversation 的 chat view 里每个 node 带 `anchorSeq`
+      // 锚点解析失败只在控制台留一条（每次最多 3 条），用来区分"服务没注册"
+      // 和"快照形状变了"——路径 A 失效时的表现是"跳转退回老行为"，不打印无从判断。
+      let anchorGapLogged = 0;
+      const anchorGap = (seq, info) => {
+        if (anchorGapLogged >= 3) return;
+        anchorGapLogged += 1;
+        console.info('dsh-quick-find: anchor gap', { seq, ...info });
+      };
+
+      // seq → DOM 锚点。uiConversation 的 chat view 里每个 node 带 `anchorSeq`
       // （事件序号）和 `key`；DOM 上同 key 的元素带 data-chat-node-key。取
       // anchorSeq 最大且 <= seq 的节点，就是渲染这条事件的那一块。
       // 这是"精确跳到某条命中"的权威地图——宿主累计下标在折叠渲染下不成立，
@@ -1772,13 +1782,17 @@ window.__ModuleLoader__.load({
           if (typeof seq !== 'number' || !Number.isFinite(seq)) return null;
           const sessionId = readSessionId();
           if (sessionId === null) return null;
-          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
-          const uiConv = typeof ctx.get === 'function' ? ctx.get('uiConversation') : undefined;
+          const sessions = service('sessions');
+          const uiConv = service('uiConversation');
           const binding = sessions?.binding?.(sessionId);
           const conv = uiConv?.binding?.(binding);
-          const nodes = conv?.snapshot?.getSnapshot?.()?.views?.get?.('chat')?.nodes;
-          return pickAnchorNode(seq, nodes);
+          const chat = conv?.snapshot?.getSnapshot?.()?.views?.get?.('chat');
+          const nodes = chat?.nodes;
+          const picked = pickAnchorNode(seq, nodes);
+          if (picked === null) anchorGap(seq, { sessions: sessions !== undefined, uiConv: uiConv !== undefined, binding: binding !== undefined, conv: conv !== undefined, chat: chat !== undefined, nodes: nodes === undefined ? null : nodes.size });
+          return picked;
         } catch (error) {
+          anchorGap(seq, { error: String(error).slice(0, 120) });
           return null;
         }
       };
@@ -1825,7 +1839,7 @@ window.__ModuleLoader__.load({
       const onLocate = (seq) => {
         const sessionId = readSessionId();
         try {
-          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const sessions = getSessions();
           const session = sessionId === null ? undefined : sessions?.binding?.(sessionId)?.session;
           if (typeof session?.loadThrough === 'function') {
             return Promise.resolve(session.loadThrough(seq)).catch(() => undefined);
@@ -1844,7 +1858,7 @@ window.__ModuleLoader__.load({
         try {
           const sessionId = readSessionId();
           if (sessionId === null) return fallback;
-          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const sessions = getSessions();
           const binding = sessions?.binding?.(sessionId);
           const window = windowFromSnapshot(binding?.eventSource?.getSnapshot?.());
           const state = binding?.session?.getSnapshot?.() ?? null;
@@ -1864,13 +1878,26 @@ window.__ModuleLoader__.load({
         }
       };
 
-      const getSessions = () => {
+      // 取客户端服务：先走 ctx.get（反射查找，不依赖 inject 声明），失败再读属性。
+      // 本插件只声明了 inject: ['slots']，其他服务能不能用取决于宿主是否注册。
+      // 用函数声明而非 const：这些服务在 apply 体内多处被调用，提升可避免 TDZ。
+      function service(name) {
         try {
-          return typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const viaGet = typeof ctx.get === 'function' ? ctx.get(name) : undefined;
+          if (viaGet !== undefined && viaGet !== null) return viaGet;
+        } catch (error) {
+          /* 反射查找失败就退回属性访问 */
+        }
+        try {
+          return ctx[name] ?? undefined;
         } catch (error) {
           return undefined;
         }
-      };
+      }
+
+      function getSessions() {
+        return service('sessions');
+      }
 
       // 切到别的会话：优先用 ui-workspace 的导航（宿主自己也是这么跳的），
       // 拿不到再退回 sessions 上可能存在的 open/select；全失败就留在原地。
@@ -1878,7 +1905,7 @@ window.__ModuleLoader__.load({
       const onOpenSession = (targetId) => {
         if (typeof targetId !== 'string' || targetId === '') return false;
         try {
-          const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined;
+          const workspace = service('uiWorkspace');
           if (typeof workspace?.openSession === 'function') {
             workspace.openSession(targetId);
             return true;
