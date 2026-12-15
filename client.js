@@ -414,6 +414,37 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 从 chat view 的 nodes 里挑出"渲染 targetSeq 的那一块"。
+     *
+     * 每个 node 带 `anchorSeq`（它对应的事件序号）和 `key`（DOM 上
+     * data-chat-node-key 的值）。取 anchorSeq 最大且不超过 targetSeq 的节点 ——
+     * 它就是包含这条事件的渲染块。折叠渲染下同一块里可能挤多条事件，但块
+     * 身份是 1:1 的，这正是"片段文本"和"宿主累计下标"都做不到的。
+     * @param targetSeq - 目标事件序号。
+     * @param nodes - chat view 的 node 集合（可迭代，元素带 anchorSeq/key/location）。
+     * @returns `{ nodeKey, anchorSeq, turn }`；拿不到时返回 null。
+     */
+    function pickAnchorNode(targetSeq, nodes) {
+      if (typeof targetSeq !== 'number' || Number.isFinite(targetSeq) === false) return null;
+      if (nodes === undefined || nodes === null || typeof nodes.values !== 'function') return null;
+      let best = null;
+      for (const node of nodes.values()) {
+        const anchorSeq = node?.anchorSeq;
+        if (typeof anchorSeq !== 'number' || Number.isFinite(anchorSeq) === false || anchorSeq > targetSeq) continue;
+        if (typeof node.key !== 'string' || node.key === '') continue;
+        if (best === null || anchorSeq > best.anchorSeq) {
+          const location = node.location;
+          const turn =
+            (location?.kind === 'turn' || location?.kind === 'step') && typeof location?.turn?.turn === 'number'
+              ? location.turn.turn
+              : null;
+          best = { nodeKey: node.key, anchorSeq, turn };
+        }
+      }
+      return best;
+    }
+
+    /**
      * 一条命中相对已加载窗口的位置，决定点它要不要补历史。
      * @param seq - 命中的 seq。
      * @param window - `windowFromSnapshot` 的结果。
@@ -695,7 +726,7 @@ window.__ModuleLoader__.load({
      * @returns `{ status, hits, hasMore, elapsedMs }`，失败时 `status: 'failed'`。
      */
     function useEventSearch(options) {
-      const { sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef, fromSeq } = options;
+      const { sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, urgentRef } = options;
       const [state, setState] = React.useState({ status: 'idle', hits: [], hasMore: false, elapsedMs: 0 });
       React.useEffect(() => {
         if (!open || typeof sessionId !== 'string' || sessionId === '' || query.trim().length < 2) {
@@ -725,14 +756,12 @@ window.__ModuleLoader__.load({
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               // caseSensitive 缺省即 false，老宿主读到未知字段也不会出错
-              // fromSeq：界面只有"当前窗口"里的那些 range，宿主要按窗口下界累计下标
               body: JSON.stringify({
                 sessionId,
                 query,
                 includeTools,
                 wholeWord: wholeWord === true,
                 caseSensitive: caseSensitive === true,
-                fromSeq: typeof fromSeq === 'number' ? fromSeq : 0,
               }),
               signal: controller.signal,
             })
@@ -773,7 +802,7 @@ window.__ModuleLoader__.load({
           if (watchdog !== null) window.clearTimeout(watchdog);
           controller.abort();
         };
-      }, [sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick, fromSeq]);
+      }, [sessionId, query, includeTools, wholeWord, caseSensitive, regex, open, autoGlobal, manualTick]);
       return state;
     }
 
@@ -797,8 +826,6 @@ window.__ModuleLoader__.load({
       const [activeSeq, setActiveSeq] = React.useState(null);
       const [manualTick, setManualTick] = React.useState(0);
       const [reloadTick, setReloadTick] = React.useState(0);
-      // 已加载窗口的下界：历史请求要带上它，宿主才能给出"窗口内第几处"的下标
-      const [windowFrom, setWindowFrom] = React.useState(null);
       const [others, setOthers] = React.useState([]);
       const [loadState, setLoadState] = React.useState({ seq: null, status: 'idle' });
 
@@ -811,6 +838,10 @@ window.__ModuleLoader__.load({
       // 宿主给的是"这条事件之前累计多少处命中"，比片段文本可靠得多：
       // 一段超长工具输出里同一个片段会重复几十次，靠文本认只能认到第一处。
       const targetOrdinalRef = React.useRef(null);
+      // 点的那条的权威锚点：{ nodeKey, anchorSeq, turn }，来自 uiConversation 快照
+      // 的 node.anchorSeq→node.key 映射，DOM 上对应 [data-chat-node-key]。
+      const targetAnchorRef = React.useRef(null);
+      const targetSeqRef = React.useRef(null);
       const pendingRef = React.useRef(0);
 
       indexRef.current = index;
@@ -879,41 +910,37 @@ window.__ModuleLoader__.load({
         /**
          * 补历史落地后定位到"用户点的那条"。
          *
-         * 首选序数：宿主给的 `ordinal` 是"这条事件之前累计了多少处命中"，
-         * 而 range 顺序与 seq 顺序一致，所以 `ranges[ordinal]` 就是那一处。
-         * 序数缺失或越界时退回片段文本匹配（片段太短或认不出来再退回第一处）。
+         * 权威依据是点击时从 uiConversation 快照解析出的锚点 `{ nodeKey, turn }`：
+         * 快照里每个 chat node 带 `anchorSeq`（事件序号）和 `key`，DOM 上同 key 的
+         * 元素带 `data-chat-node-key`，于是"第几条 range 落在那个节点里"是可判定的，
+         * 不再依赖"宿主累计下标 == DOM 顺序"这种对折叠渲染不成立的前提。
+         *
+         * 落在目标节点里的 range 可能有多处，用 `ordinal`（该事件在节点内的命中
+         * 序号）取其中第 k 处；没有锚点时退回片段文本匹配。
          */
         const pickIndex = (ranges) => {
-          const ordinal = targetOrdinalRef.current;
-          const target = targetSnippetRef.current;
           if (ranges.length === 0) return 0;
-          if (typeof target !== 'string') {
-            return typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length ? ordinal : 0;
+          const anchor = targetAnchorRef.current;
+          if (anchor !== null && typeof props.anchorRanges === 'function') {
+            const inNode = props.anchorRanges(anchor, ranges);
+            if (inNode.length > 0) {
+              const ordinal = targetOrdinalRef.current;
+              const k = typeof ordinal === 'number' ? ordinal : 0;
+              return inNode[Math.max(0, Math.min(k, inNode.length - 1))];
+            }
           }
+          const target = targetSnippetRef.current;
+          if (typeof target !== 'string') return 0;
           const longest = target
             .split('…')
             .map((part) => part.trim())
             .sort((left, right) => right.length - left.length)[0];
           const core = foldCase(typeof longest === 'string' ? longest : '');
-          if (core.length < 4) {
-            return typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length ? ordinal : 0;
-          }
+          if (core.length < 4) return 0;
           const textOf = (range) => {
             const node = range.startContainer;
             return foldCase(typeof node?.nodeValue === 'string' ? node.nodeValue : '');
           };
-          // 片段文本只能证明"这个节点里有这串字"，同一段命令重复几十遍时
-          // 每条历史都会命中同一个节点。所以先用序数落点，只在落点附近
-          // （±30 处）用片段做校验；对不上再回到老的片段顺序扫描。
-          if (typeof ordinal === 'number' && ordinal >= 0 && ordinal < ranges.length) {
-            if (textOf(ranges[ordinal]).includes(core)) return ordinal;
-            for (let step = 1; step <= 30; step += 1) {
-              const after = ordinal + step;
-              if (after < ranges.length && textOf(ranges[after]).includes(core)) return after;
-              const before = ordinal - step;
-              if (before >= 0 && textOf(ranges[before]).includes(core)) return before;
-            }
-          }
           for (let at = 0; at < ranges.length; at += 1) {
             if (textOf(ranges[at]).includes(core)) return at;
           }
@@ -973,13 +1000,23 @@ window.__ModuleLoader__.load({
           }
           rangesRef.current = ranges;
           setLocal({ status: ranges.length === 0 ? (nodes.length === 0 ? 'empty' : 'none') : 'matches', total: ranges.length, truncated });
+          // 历史刚补进来：点击时还不存在的节点现在挂上了，锚点要按最新快照重算，
+          // 否则这次 re-search 仍会拿点击时的 null 锚点退回片段匹配。
+          if (targetSeqRef.current !== null) {
+            const fresh = resolveJumpTarget(targetSeqRef.current);
+            if (fresh.anchor !== null) {
+              targetAnchorRef.current = fresh.anchor;
+              targetOrdinalRef.current = fresh.ordinal;
+            }
+          }
           const pick = pickIndex(ranges);
           setIndex(pick);
           paintHighlights(ranges, pick);
           if (ranges.length > 0) revealRange(ranges[pick]);
-          if (targetOrdinalRef.current !== null || targetSnippetRef.current !== null) {
-            // 跳转调试用：落点到底是"按序数"还是"按片段"一眼可见
+          if (targetAnchorRef.current !== null || targetSnippetRef.current !== null) {
+            // 跳转调试用：落点到底是"按锚点"还是"按片段"一眼可见
             console.info('dsh-quick-find: jump', {
+              anchor: targetAnchorRef.current,
               ordinal: targetOrdinalRef.current,
               picked: pick,
               ranges: ranges.length,
@@ -1014,8 +1051,29 @@ window.__ModuleLoader__.load({
         autoGlobal: prefs.autoGlobal,
         manualTick,
         urgentRef,
-        fromSeq: windowFrom,
       });
+
+      /**
+       * 解析某条命中的落点：锚点 + 节点内命中序号。锚点在历史补进来之前可能
+       * 拿不到，所以点击时算一次、补历史落地后的 re-search 再算一次（同一函数）。
+       * @param seq - 目标事件序号。
+       * @returns `{ anchor, ordinal }`，拿不到锚点时 anchor 为 null、ordinal 退回宿主值。
+       */
+      const resolveJumpTarget = (seq) => {
+        const anchor = typeof props.resolveAnchor === 'function' ? props.resolveAnchor(seq) : null;
+        if (anchor === null) return { anchor: null, ordinal: null };
+        // 同节点里排在它前面的命中处数之和 = 节点内第 k 处；events.hits 按 seq 升序
+        let cursor = 0;
+        const hits = Array.isArray(events.hits) ? events.hits : [];
+        for (const hit of hits) {
+          if (hit.seq === seq) break;
+          const hitAnchor = typeof props.resolveAnchor === 'function' ? props.resolveAnchor(hit.seq) : null;
+          if (hitAnchor !== null && hitAnchor.nodeKey === anchor.nodeKey) {
+            cursor += typeof hit.occurrences === 'number' ? hit.occurrences : 1;
+          }
+        }
+        return { anchor, ordinal: cursor };
+      };
 
       /**
        * 读当前会话的「已加载窗口 + 是否正在翻页」。
@@ -1043,25 +1101,13 @@ window.__ModuleLoader__.load({
         }
       };
 
-      // 窗口下界会随"补历史 / 切会话 / 词变了重渲染"而移动，历史请求带的
-      // `fromSeq` 必须跟着走，否则宿主算出的下标与界面 range 对不上。
-      React.useEffect(() => {
-        if (!open) return undefined;
-        const sync = () => {
-          const next = readWindow().from;
-          setWindowFrom((prev) => (prev === next ? prev : next));
-        };
-        sync();
-        // 补历史落地后宿主还会再挂一批节点，晚一拍再对一次
-        const timer = window.setTimeout(sync, 400);
-        return () => window.clearTimeout(timer);
-      }, [open, sessionId, reloadTick, loadState.status]);
-
       // 换词或换会话后，上一条定位提示（到顶/卡住/切会话失败）不再成立
       React.useEffect(() => {
         setLoadState({ seq: null, status: 'idle' });
         targetSnippetRef.current = null;
         targetOrdinalRef.current = null;
+        targetAnchorRef.current = null;
+        targetSeqRef.current = null;
       }, [query, sessionId]);
 
       // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
@@ -1327,8 +1373,18 @@ window.__ModuleLoader__.load({
         setActiveSeq(seq);
         // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
         targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
+        targetSeqRef.current = seq;
+
+        // 解析权威锚点：这条事件渲染在哪个 DOM 节点里。历史未补进来时节点还不存在，
+        // anchor 为 null —— re-search 落地后会用同一个 resolveJumpTarget 再算一次。
+        const resolved = resolveJumpTarget(seq);
+        targetAnchorRef.current = resolved.anchor;
         targetOrdinalRef.current =
-          typeof ordinal === 'number' && Number.isFinite(ordinal) ? ordinal : null;
+          resolved.anchor !== null
+            ? resolved.ordinal
+            : typeof ordinal === 'number' && Number.isFinite(ordinal)
+              ? ordinal
+              : null;
 
         const window = readWindow();
         const action = locateAction(seq, window);
@@ -1695,6 +1751,42 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // seq → DOM 锚点。uiConversation 的 chat view 里每个 node 带 `anchorSeq`
+      // （事件序号）和 `key`；DOM 上同 key 的元素带 data-chat-node-key。取
+      // anchorSeq 最大且 <= seq 的节点，就是渲染这条事件的那一块。
+      // 这是"精确跳到某条命中"的权威地图——宿主累计下标在折叠渲染下不成立，
+      // 片段文本在同一段输出重复几十次时也不成立，只有节点身份是 1:1 的。
+      const resolveAnchor = (seq) => {
+        try {
+          if (typeof seq !== 'number' || !Number.isFinite(seq)) return null;
+          const sessionId = readSessionId();
+          if (sessionId === null) return null;
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const uiConv = typeof ctx.get === 'function' ? ctx.get('uiConversation') : undefined;
+          const binding = sessions?.binding?.(sessionId);
+          const conv = uiConv?.binding?.(binding);
+          const nodes = conv?.snapshot?.getSnapshot?.()?.views?.get?.('chat')?.nodes;
+          return pickAnchorNode(seq, nodes);
+        } catch (error) {
+          return null;
+        }
+      };
+
+      // 给定锚点，返回落在它那个 DOM 节点里的 range 下标。
+      // 用 closest('[data-chat-node-key]') 对齐 node.key —— 同一段输出里同一个
+      // 片段重复几十次时，只有节点身份能把它们分组，文本和累计下标都不行。
+      const anchorRanges = (anchor, ranges) => {
+        if (anchor === null || typeof anchor !== 'object' || typeof anchor.nodeKey !== 'string') return [];
+        const out = [];
+        for (let i = 0; i < ranges.length; i += 1) {
+          const container = ranges[i].startContainer;
+          const el = container !== null && container.nodeType === 1 ? container : container?.parentElement;
+          const nodeEl = typeof el?.closest === 'function' ? el.closest('[data-chat-node-key]') : null;
+          if (nodeEl !== null && nodeEl.dataset.chatNodeKey === anchor.nodeKey) out.push(i);
+        }
+        return out;
+      };
+
       // 点历史命中：把该 seq 之前的历史分页补进窗口（ISession.loadThrough），
       // 返回 promise，FindBar 在它落地后重跑一次已渲染层检索（否则"加载并高亮"只剩滚动）。
       // 任何失败都只留一条 info，不影响查找条。
@@ -1776,7 +1868,16 @@ window.__ModuleLoader__.load({
 
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () =>
-          h(FindBar, { t, resolveSessionId: readSessionId, onLocate, onOpenSession, readWindow, getSessions }),
+          h(FindBar, {
+            t,
+            resolveSessionId: readSessionId,
+            onLocate,
+            onOpenSession,
+            readWindow,
+            getSessions,
+            resolveAnchor,
+            anchorRanges,
+          }),
         ),
       );
 
@@ -1798,6 +1899,7 @@ window.__ModuleLoader__.load({
         foldCase,
         splitByWindow,
         windowFromSnapshot,
+        pickAnchorNode,
         locateAction,
         loadProgress,
         planLoad,
