@@ -23,6 +23,13 @@ window.__ModuleLoader__.load({
     const GLOBAL_TIMEOUT_MS = 5000;
     const ROUTE = '/api/dsh-quick-find/events';
     const PREF_KEY = 'dsh-quick-find.prefs';
+    const PENDING_KEY = 'dsh-quick-find.pending';
+    /** 点"加载到 N 附近"后多久没进展就恢复按钮可点（真实加载不取消）。 */
+    const LOAD_WATCHDOG_MS = 800;
+    /** 上一页还在飞时，最多等它多久再补一次请求。 */
+    const LOAD_IDLE_WAIT_MS = 600;
+    /** 跨会话待查词留给重挂载实例的消费窗口，过后清掉避免下次启动误开。 */
+    const PENDING_TTL_MS = 1500;
     const WORD_CHAR = /[\p{L}\p{N}_]/u;
     const DEFAULT_PREFS = { wholeWord: false, regex: false, includeTools: false, autoGlobal: true };
 
@@ -51,6 +58,14 @@ window.__ModuleLoader__.load({
         'global-truncated': '仅显示前 {count} 条',
         'global-literal-only': '历史检索仅支持字面量（关掉正则后再试）',
         'bad-regex': '正则写错了，已停止搜索',
+        'go-load': '加载到 #{seq} 附近',
+        'load-loading': '加载中…',
+        'load-stalled': '该位置已不在可加载范围',
+        'load-head': '已到最早的历史，无法再加载',
+        'load-slow': '历史加载较慢，仍在进行…',
+        'load-at-head': '已到最早',
+        'group-other': '其他会话',
+        'other-session': '其他会话',
       },
       en: {
         placeholder: 'Find in this conversation…',
@@ -76,6 +91,14 @@ window.__ModuleLoader__.load({
         'global-truncated': 'Showing first {count}',
         'global-literal-only': 'History search is literal only (turn regex off)',
         'bad-regex': 'Bad regex, search stopped',
+        'go-load': 'Load around #{seq}',
+        'load-loading': 'Loading…',
+        'load-stalled': 'That position is no longer reachable',
+        'load-head': 'Already at the start of history',
+        'load-slow': 'History is still loading…',
+        'load-at-head': 'At start',
+        'group-other': 'Other sessions',
+        'other-session': 'Other session',
       },
     };
 
@@ -187,6 +210,8 @@ window.__ModuleLoader__.load({
 .dsh-find-row { display: flex; gap: 8px; align-items: baseline; width: 100%; padding: 4px 6px; border: 0; border-radius: var(--dsw-radius-xs, 6px); background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .dsh-find-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06)); }
 .dsh-find-row[data-active='true'] { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.1)); }
+.dsh-find-row:disabled { opacity: 0.6; cursor: default; }
+.dsh-find-row:disabled:hover { background: transparent; }
 .dsh-find-seq { flex: 0 0 auto; font-size: 11px; color: var(--dsw-alias-label-tertiary, #8c8c8c); font-variant-numeric: tabular-nums; }
 .dsh-find-snippet { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-find-mark { background: var(--dsw-alias-bg-warning, #ffe08a); color: inherit; border-radius: 2px; }
@@ -338,6 +363,60 @@ window.__ModuleLoader__.load({
       before.sort((left, right) => right.seq - left.seq);
       after.sort(bySeq);
       return { inside, before, after, unknown };
+    }
+
+    /**
+     * 从事件源快照里读出已加载窗口的 seq 区间。
+     * @param snapshot - `binding.eventSource.getSnapshot()` 的返回值 `{ entries, hasMore }`。
+     * @returns `{ from, to, hasMore }`；窗口为空或读不到时 `from`/`to` 为 null。
+     */
+    function windowFromSnapshot(snapshot) {
+      const entries = Array.isArray(snapshot?.entries) ? snapshot.entries : [];
+      let from = null;
+      let to = null;
+      for (const entry of entries) {
+        const seq = entry?.event?.seq;
+        if (typeof seq !== 'number' || Number.isFinite(seq) === false) continue;
+        if (from === null || seq < from) from = seq;
+        if (to === null || seq > to) to = seq;
+      }
+      return { from, to, hasMore: snapshot?.hasMore !== false };
+    }
+
+    /**
+     * 一条命中相对已加载窗口的位置，决定点它要不要补历史。
+     * @param seq - 命中的 seq。
+     * @param window - `windowFromSnapshot` 的结果。
+     * @returns `inside` 已在窗口内；`after` 比窗口新；`load` 比窗口老且还有更早的页；
+     *          `head` 比窗口老但已到日志头；`unknown` 窗口未知。
+     */
+    function locateAction(seq, window) {
+      if (typeof seq !== 'number' || Number.isFinite(seq) === false) return 'unknown';
+      if (window === null || window === undefined) return 'unknown';
+      if (typeof window.from !== 'number' || typeof window.to !== 'number') return 'unknown';
+      if (seq >= window.from && seq <= window.to) return 'inside';
+      if (seq > window.to) return 'after';
+      return window.hasMore === false ? 'head' : 'load';
+    }
+
+    /**
+     * 比较加载前后的窗口，判断这一次 `loadThrough` 有没有真的把目标拉进来。
+     * @param before - 加载前的 `windowFromSnapshot`。
+     * @param after - 加载后的 `windowFromSnapshot`。
+     * @param seq - 目标 seq。
+     * @returns `covered` 目标已进窗口；`advanced` 窗口变大了但还没覆盖；
+     *          `stalled` 一点没动。
+     */
+    function loadProgress(before, after, seq) {
+      if (typeof seq === 'number' && after !== null && after !== undefined) {
+        if (typeof after.from === 'number' && typeof after.to === 'number' && seq >= after.from && seq <= after.to) {
+          return 'covered';
+        }
+      }
+      const beforeFrom = typeof before?.from === 'number' ? before.from : null;
+      const afterFrom = typeof after?.from === 'number' ? after.from : null;
+      if (afterFrom !== null && (beforeFrom === null || afterFrom < beforeFrom)) return 'advanced';
+      return 'stalled';
     }
 
     /**
@@ -624,21 +703,24 @@ window.__ModuleLoader__.load({
       const [activeSeq, setActiveSeq] = React.useState(null);
       const [manualTick, setManualTick] = React.useState(0);
       const [reloadTick, setReloadTick] = React.useState(0);
+      const [others, setOthers] = React.useState([]);
+      const [loadState, setLoadState] = React.useState({ seq: null, status: 'idle' });
 
       const rangesRef = React.useRef([]);
       const indexRef = React.useRef(0);
       const inputRef = React.useRef(null);
       const urgentRef = React.useRef(false);
+      const loadRef = React.useRef({ seq: null, promise: null });
 
       indexRef.current = index;
 
       React.useEffect(() => {
         const listener = () => setOpen(true);
         openListeners.add(listener);
-        // Task 8 写入方：跨会话跳转把待查关键词塞进这个 key
-        const pending = window.sessionStorage.getItem('dsh-quick-find.pending');
+        // 跨会话跳转把待查关键词塞进这个 key，重挂载时接手
+        const pending = window.sessionStorage.getItem(PENDING_KEY);
         if (pending !== null && pending !== '') {
-          window.sessionStorage.removeItem('dsh-quick-find.pending');
+          window.sessionStorage.removeItem(PENDING_KEY);
           setQuery(pending);
           setOpen(true);
         }
@@ -749,6 +831,67 @@ window.__ModuleLoader__.load({
         urgentRef,
       });
 
+      /**
+       * 读当前会话的「已加载窗口 + 是否正在翻页」。
+       * 读不到就当窗口未知：不做"加载"承诺，也不拦点击。
+       * @returns `{ from, to, hasMore, busy }`。
+       */
+      const readWindow = React.useCallback(() => {
+        const fallback = { from: null, to: null, hasMore: true, busy: false };
+        if (typeof props.readWindow !== 'function') return fallback;
+        try {
+          const value = props.readWindow();
+          return value === null || value === undefined ? fallback : value;
+        } catch (error) {
+          return fallback;
+        }
+      }, [props.readWindow]);
+
+      /** 只读端口：跨会话检索用；拿不到就静默不给这一组。 */
+      const readSessions = () => {
+        if (typeof props.getSessions !== 'function') return undefined;
+        try {
+          return props.getSessions();
+        } catch (error) {
+          return undefined;
+        }
+      };
+
+      // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
+      React.useEffect(() => {
+        if (!open || prefs.autoGlobal !== true || query.trim().length < 2) {
+          setOthers([]);
+          return undefined;
+        }
+        const sessions = readSessions();
+        if (sessions === undefined || sessions === null || typeof sessions.search !== 'function') {
+          setOthers([]);
+          return undefined;
+        }
+        const controller = new AbortController();
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+          Promise.resolve(sessions.search(query, controller.signal))
+            .then((result) => {
+              if (cancelled || controller.signal.aborted) return;
+              const items = result?.ok === false ? [] : (result?.value?.items ?? []);
+              setOthers(
+                items.filter(
+                  (item) => typeof item?.sessionId === 'string' && item.sessionId !== '' && item.sessionId !== sessionId,
+                ),
+              );
+            })
+            .catch(() => {
+              if (!cancelled) setOthers([]);
+            });
+        }, DEBOUNCE_GLOBAL_MS);
+        return () => {
+          cancelled = true;
+          window.clearTimeout(timer);
+          controller.abort();
+        };
+      }, [open, query, prefs.autoGlobal, sessionId, props.getSessions]);
+
       const refresh = React.useCallback((next) => {
         const merged = mergePrefs(prefs, next);
         setPrefs(merged);
@@ -810,18 +953,123 @@ window.__ModuleLoader__.load({
         event.stopPropagation();
       };
 
+      /** 等翻页位变空闲；超时就按现状返回，绝不挂住。 */
+      const waitIdle = (limitMs) =>
+        new Promise((resolve) => {
+          const started = Date.now();
+          const tick = () => {
+            if (readWindow().busy !== true || Date.now() - started >= limitMs) {
+              resolve();
+              return;
+            }
+            window.setTimeout(tick, 40);
+          };
+          window.setTimeout(tick, 40);
+        });
+
+      /** 发一次补历史请求（含"上一页还在飞"时的一次重试），返回进度判定。 */
+      const runLoad = (seq) => {
+        const before = readWindow();
+        const attempt = () => {
+          try {
+            return Promise.resolve(typeof props.onLocate === 'function' ? props.onLocate(seq) : undefined).catch(
+              () => undefined,
+            );
+          } catch (error) {
+            // 同步抛出也算一次失败的尝试，不能让点击路径抛未捕获异常
+            return Promise.resolve();
+          }
+        };
+        return attempt()
+          .then(() => {
+            if (loadProgress(before, readWindow(), seq) === 'covered') return 'covered';
+            if (readWindow().busy !== true) return loadProgress(before, readWindow(), seq);
+            return waitIdle(LOAD_IDLE_WAIT_MS)
+              .then(attempt)
+              .then(() => loadProgress(before, readWindow(), seq));
+          })
+          .catch(() => 'stalled');
+      };
+
+      /**
+       * 补历史并复检。不自动触发：只有点行才会走到这里。
+       * 800ms 没结果只恢复按钮可点 + 提示，真实加载继续，落地后覆盖提示。
+       */
+      const startLoad = (seq) => {
+        const current = loadRef.current;
+        if (current.promise !== null) {
+          // 已有一次加载在飞：同一个目标复用，不同目标排在它后面，不叠请求
+          return current.seq === seq ? current.promise : current.promise.then(() => startLoad(seq));
+        }
+        setLoadState({ seq, status: 'loading' });
+        let settled = false;
+        const watchdog = window.setTimeout(() => {
+          if (settled) return;
+          setLoadState((state) =>
+            state.seq === seq && state.status === 'loading' ? { seq, status: 'slow' } : state,
+          );
+        }, LOAD_WATCHDOG_MS);
+        const promise = runLoad(seq).then((verdict) => {
+          settled = true;
+          window.clearTimeout(watchdog);
+          if (loadRef.current.promise === promise) loadRef.current = { seq: null, promise: null };
+          if (verdict === 'stalled') {
+            setLoadState({ seq, status: 'stalled' });
+          } else {
+            setLoadState({ seq, status: 'done' });
+            // 补进来的历史要重新参与已渲染层检索，否则"加载并高亮"只剩滚动
+            setReloadTick((tick) => tick + 1);
+          }
+          return verdict;
+        });
+        loadRef.current = { seq, promise };
+        return promise;
+      };
+
+      /** 切到别的会话，并把当前查询词带过去。 */
+      const openOtherSession = (targetId, term) => {
+        try {
+          window.sessionStorage.setItem(PENDING_KEY, term);
+        } catch (error) {
+          /* 带不上词也照常跳转 */
+        }
+        if (typeof props.onOpenSession === 'function') {
+          try {
+            props.onOpenSession(targetId);
+          } catch (error) {
+            /* 跳转失败只留在原地 */
+          }
+        }
+        // 本实例通常不重挂载：本地直接沿用同一个词，pending 只给重挂载的实例兜底
+        setQuery(term);
+        setOpen(true);
+        window.setTimeout(() => {
+          try {
+            if (window.sessionStorage.getItem(PENDING_KEY) === term) window.sessionStorage.removeItem(PENDING_KEY);
+          } catch (error) {
+            /* 清不掉也不影响使用 */
+          }
+        }, PENDING_TTL_MS);
+      };
+
       const openSeq = (seq) => {
         setActiveSeq(seq);
-        if (typeof props.onLocate !== 'function') return;
-        const pending = props.onLocate(seq);
-        // 历史补进窗口后重跑一次已渲染层检索，否则"加载并高亮"只剩滚动
-        if (pending !== null && pending !== undefined && typeof pending.then === 'function') {
-          pending.then(() => setReloadTick((tick) => tick + 1));
+        const action = locateAction(seq, readWindow());
+        if (action === 'head') {
+          setLoadState({ seq, status: 'head' });
+          return;
         }
+        if (action === 'load') {
+          startLoad(seq);
+          return;
+        }
+        // 已在窗口内（或比窗口新 / 窗口未知）：不补历史，只重跑一次已渲染层检索
+        setLoadState({ seq, status: 'idle' });
+        setReloadTick((tick) => tick + 1);
       };
 
       const shown = local.total === 0 ? '' : t('position', { index: index + 1, total: local.total });
-      const hint =
+      const localHint =
         local.status === 'no-session'
           ? t('no-session')
           : local.status === 'empty'
@@ -833,6 +1081,16 @@ window.__ModuleLoader__.load({
                 : local.truncated
                   ? t('partial')
                   : null;
+      // 跨窗口定位的提示优先：此时本地多半"没有匹配"，那句会把"加载到 N 附近"讲糊涂
+      const loadHint =
+        loadState.status === 'stalled'
+          ? t('load-stalled')
+          : loadState.status === 'head'
+            ? t('load-head')
+            : loadState.status === 'slow'
+              ? t('load-slow')
+              : null;
+      const hint = loadHint !== null ? loadHint : localHint;
 
       const style = {
         top: (geometry === null ? 64 : geometry.top) + 'px',
@@ -881,52 +1139,77 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dsh-find-group', role: 'listitem', key: 'local' }, t('group-loaded') + ' · ' + String(local.total));
 
       const renderGlobalSection = () => {
+        const viewWindow = readWindow();
+        const rows = [];
+        const note = (key, text) => h('div', { className: 'dsh-find-group', role: 'listitem', key }, text);
         // 全局层只会字面量匹配：正则开着时明确告诉用户，而不是发一个语义不同的请求
         if (prefs.regex === true) {
-          return [h('div', { className: 'dsh-find-group', role: 'listitem', key: 'literal-only' }, t('global-literal-only'))];
-        }
-        if (events.status === 'loading' && events.hits.length === 0) {
-          return [h('div', { className: 'dsh-find-group', role: 'listitem', key: 'loading' }, t('global-loading'))];
-        }
-        if (events.status === 'failed') {
+          rows.push(note('literal-only', t('global-literal-only')));
+        } else if (events.status === 'loading' && events.hits.length === 0) {
+          rows.push(note('loading', t('global-loading')));
+        } else if (events.status === 'failed') {
           // 降级为一行提示：不展示原始错误，不影响已渲染层
-          return [h('div', { className: 'dsh-find-group', role: 'listitem', key: 'failed' }, t('global-failed'))];
+          rows.push(note('failed', t('global-failed')));
+        } else if (events.status === 'ready' && events.hits.length === 0) {
+          rows.push(note('empty', t('global-empty')));
+        } else {
+          if (events.status === 'ready') {
+            rows.push(note('summary', t('global-summary', { count: events.hits.length, ms: events.elapsedMs })));
+          }
+          const { inside, before, after, unknown } = splitByWindow(events.hits, viewWindow.from, viewWindow.to);
+          const ordered = [...inside, ...after, ...before, ...unknown];
+          for (const hit of ordered) {
+            const action = locateAction(hit.seq, viewWindow);
+            const loading = loadState.seq === hit.seq && loadState.status === 'loading';
+            const label = loading
+              ? t('load-loading')
+              : action === 'load'
+                ? t('go-load', { seq: hit.seq })
+                : action === 'head'
+                  ? t('load-at-head')
+                  : null;
+            rows.push(
+              h(
+                'button',
+                {
+                  type: 'button',
+                  key: 'seq-' + hit.seq,
+                  className: 'dsh-find-row',
+                  role: 'listitem',
+                  'data-active': String(activeSeq === hit.seq),
+                  disabled: loading,
+                  title: hit.role + ' · #' + hit.seq,
+                  onClick: () => openSeq(hit.seq),
+                },
+                h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
+                snippetNode(hit),
+                label === null ? null : h('span', { className: 'dsh-find-seq' }, label),
+              ),
+            );
+          }
+          if (events.hasMore) {
+            rows.push(note('more', t('global-truncated', { count: events.hits.length })));
+          }
         }
-        if (events.status === 'ready' && events.hits.length === 0) {
-          return [h('div', { className: 'dsh-find-group', role: 'listitem', key: 'empty' }, t('global-empty'))];
-        }
-        const rows = [];
-        if (events.status === 'ready') {
-          rows.push(
-            h(
-              'div',
-              { className: 'dsh-find-group', role: 'listitem', key: 'summary' },
-              t('global-summary', { count: events.hits.length, ms: events.elapsedMs }),
-            ),
-          );
-        }
-        for (const hit of events.hits) {
-          rows.push(
-            h(
-              'button',
-              {
-                type: 'button',
-                key: 'seq-' + hit.seq,
-                className: 'dsh-find-row',
-                role: 'listitem',
-                'data-active': String(activeSeq === hit.seq),
-                title: hit.role + ' · #' + hit.seq,
-                onClick: () => openSeq(hit.seq),
-              },
-              h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
-              snippetNode(hit),
-            ),
-          );
-        }
-        if (events.hasMore) {
-          rows.push(
-            h('div', { className: 'dsh-find-group', role: 'listitem', key: 'more' }, t('global-truncated', { count: events.hits.length })),
-          );
+        if (others.length > 0) {
+          rows.push(h('div', { className: 'dsh-find-group', role: 'listitem', key: 'other-title' }, t('group-other')));
+          for (const item of others.slice(0, 10)) {
+            rows.push(
+              h(
+                'button',
+                {
+                  type: 'button',
+                  key: 'other-' + item.sessionId,
+                  className: 'dsh-find-row',
+                  role: 'listitem',
+                  title: item.sessionId,
+                  onClick: () => openOtherSession(item.sessionId, query),
+                },
+                h('span', { className: 'dsh-find-seq' }, t('other-session')),
+                h('span', { className: 'dsh-find-snippet' }, typeof item.snippet === 'string' ? item.snippet : ''),
+              ),
+            );
+          }
         }
         return rows;
       };
@@ -1103,9 +1386,57 @@ window.__ModuleLoader__.load({
         return Promise.resolve();
       };
 
+      // 已加载窗口 + 是否正在翻页：FindBar 用它决定"能不能加载 / 加载有没有真的前进"。
+      // 读不到就当窗口未知，此时不给"加载到 N 附近"，只给片段，绝不假装能加载。
+      const readWindow = () => {
+        const fallback = { from: null, to: null, hasMore: true, busy: false };
+        try {
+          const sessionId = readSessionId();
+          if (sessionId === null) return fallback;
+          const sessions = typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+          const binding = sessions?.binding?.(sessionId);
+          const window = windowFromSnapshot(binding?.eventSource?.getSnapshot?.());
+          const state = binding?.session?.getSnapshot?.() ?? null;
+          return {
+            from: window.from,
+            to: window.to,
+            hasMore: state?.hasMore === false ? false : window.hasMore,
+            busy: state?.loadingOlder === true,
+          };
+        } catch (error) {
+          return fallback;
+        }
+      };
+
+      const getSessions = () => {
+        try {
+          return typeof ctx.get === 'function' ? ctx.get('sessions') : undefined;
+        } catch (error) {
+          return undefined;
+        }
+      };
+
+      // 切到别的会话：优先用 ui-workspace 的导航（宿主自己也是这么跳的），
+      // 拿不到再退回 sessions 上可能存在的 open/select；全失败就留在原地。
+      const onOpenSession = (targetId) => {
+        if (typeof targetId !== 'string' || targetId === '') return;
+        try {
+          const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined;
+          if (typeof workspace?.openSession === 'function') {
+            workspace.openSession(targetId);
+            return;
+          }
+          const sessions = getSessions();
+          if (typeof sessions?.open === 'function') sessions.open(targetId);
+          else if (typeof sessions?.select === 'function') sessions.select(targetId);
+        } catch (error) {
+          /* 跳转失败只留在原会话 */
+        }
+      };
+
       ctx.slots.inject('shell.overlay', () =>
         ctx.slots.register({ name: 'shell.overlay', id: 'session-find', order: 200 }, () =>
-          h(FindBar, { t, resolveSessionId: readSessionId, onLocate }),
+          h(FindBar, { t, resolveSessionId: readSessionId, onLocate, onOpenSession, readWindow, getSessions }),
         ),
       );
 
@@ -1118,9 +1449,20 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiSession'],
+      inject: ['slots', 'uiSession', 'sessions'],
       apply,
-      __test: { compileMatcher, foldCase, splitByWindow, normalizePrefs, mergePrefs, segmentSnippet, globalDelay },
+      __test: {
+        compileMatcher,
+        foldCase,
+        splitByWindow,
+        windowFromSnapshot,
+        locateAction,
+        loadProgress,
+        normalizePrefs,
+        mergePrefs,
+        segmentSnippet,
+        globalDelay,
+      },
     };
   },
 });
