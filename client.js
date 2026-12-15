@@ -828,6 +828,9 @@ window.__ModuleLoader__.load({
       const [reloadTick, setReloadTick] = React.useState(0);
       const [others, setOthers] = React.useState([]);
       const [loadState, setLoadState] = React.useState({ seq: null, status: 'idle' });
+      // 跳转诊断：落在哪个节点、节点内几处、取第几处。只在一行灰字里显示，
+      // 用来区分"锚点没拿到（退化成片段兜底）"和"锚点拿到了但第 k 处取偏"。
+      const [probe, setProbe] = React.useState(null);
 
       const rangesRef = React.useRef([]);
       const indexRef = React.useRef(0);
@@ -930,27 +933,43 @@ window.__ModuleLoader__.load({
               return inNode[Math.max(0, Math.min(k, inNode.length - 1))];
             }
           }
+          // 没有锚点时的兜底：按"片段在哪个渲染块里"给块打分，落到最像那一段的块。
+          // 只比单个文本节点的 nodeValue 是不够的——正文被拆成很多文本节点，
+          // 片段几乎永远不会完整落在其中一个里，于是一律返回 0（实测就是"每条都跳同一点"）。
           const target = targetSnippetRef.current;
           if (typeof target !== 'string') return 0;
-          const longest = target
+          const parts = target
             .split('…')
-            .map((part) => part.trim())
-            .sort((left, right) => right.length - left.length)[0];
-          const core = foldCase(typeof longest === 'string' ? longest : '');
-          if (core.length < 4) return 0;
-          const textOf = (range) => {
-            const node = range.startContainer;
-            return foldCase(typeof node?.nodeValue === 'string' ? node.nodeValue : '');
+            .map((part) => foldCase(part.trim()))
+            .filter((part) => part.length >= 4)
+            .sort((left, right) => right.length - left.length);
+          if (parts.length === 0) return 0;
+          const nodeOf = (range) => {
+            const container = range.startContainer;
+            const el = container?.nodeType === 1 ? container : container?.parentElement;
+            return typeof el?.closest === 'function' ? el.closest('[data-chat-node-key]') : null;
           };
+          const buckets = new Map();
           for (let at = 0; at < ranges.length; at += 1) {
-            if (textOf(ranges[at]).includes(core)) return at;
+            const el = nodeOf(ranges[at]);
+            if (el === null) continue;
+            const key = typeof el.dataset?.chatNodeKey === 'string' ? el.dataset.chatNodeKey : '';
+            if (buckets.has(key)) continue;
+            const text = foldCase(typeof el.textContent === 'string' ? el.textContent : '');
+            let score = 0;
+            for (const part of parts) {
+              if (text.includes(part)) {
+                score = part.length;
+                break;
+              }
+            }
+            buckets.set(key, { first: at, score });
           }
-          const head = core.slice(0, 16);
-          if (head.length < 4) return 0;
-          for (let at = 0; at < ranges.length; at += 1) {
-            if (textOf(ranges[at]).includes(head)) return at;
+          let best = null;
+          for (const bucket of buckets.values()) {
+            if (best === null || bucket.score > best.score) best = bucket;
           }
-          return 0;
+          return best === null ? 0 : best.first;
         };
         const runSearch = () => {
           if (cancelled) return;
@@ -962,6 +981,7 @@ window.__ModuleLoader__.load({
             targetAnchorRef.current = null;
             targetOrdinalRef.current = null;
             targetSnippetRef.current = null;
+            setProbe(null);
           }
           const matcher = compileMatcher(query, {
             wholeWord: prefs.wholeWord,
@@ -1023,6 +1043,17 @@ window.__ModuleLoader__.load({
           setIndex(pick);
           paintHighlights(ranges, pick);
           if (ranges.length > 0) revealRange(ranges[pick]);
+          if (targetSeqRef.current !== null) {
+            const anchor = targetAnchorRef.current;
+            const nodeKey = anchor !== null && typeof anchor === 'object' ? anchor.nodeKey : null;
+            const inNode =
+              anchor !== null && typeof props.anchorRanges === 'function' ? props.anchorRanges(anchor, ranges).length : 0;
+            setProbe(
+              nodeKey === null
+                ? '诊断：无锚点（片段兜底）· seq ' + targetSeqRef.current
+                : '诊断：锚点 ' + nodeKey + ' · 节点内 ' + inNode + ' 处 · 取第 ' + pick + ' 处',
+            );
+          }
           if (targetAnchorRef.current !== null || targetSnippetRef.current !== null) {
             // 跳转调试用：落点到底是"按锚点"还是"按片段"一眼可见
             console.info('dsh-quick-find: jump', {
@@ -1441,7 +1472,7 @@ window.__ModuleLoader__.load({
                 : loadState.status === 'nav-failed'
                   ? t('nav-failed')
                   : null;
-      const hint = loadHint !== null ? loadHint : localHint;
+      const hint = loadHint !== null ? loadHint : probe !== null ? probe : localHint;
 
       const style = {
         top: (geometry === null ? 64 : geometry.top) + 'px',
@@ -1949,9 +1980,11 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      // 只硬注入 slots：uiSession/sessions 都按需 `ctx.get()` 读，
-      // 硬注入会让查找条等这两个服务，缺一个就整块不加载（比少一项功能严重）。
-      inject: ['slots'],
+      // 这四个都是宿主核心插件常驻提供的服务：slots 用于挂载，sessions/uiSession
+      // 用于补历史与读窗口，uiConversation 用于把命中锚到 DOM 节点。
+      // 不硬注入时 `ctx.get('uiConversation')` 在隔离上下文里可能拿不到，
+      // 表现是"跳转永远落在窗口第一条"且没有任何报错——这是实测踩到的坑。
+      inject: ['slots', 'sessions', 'uiSession', 'uiConversation'],
       apply,
       __test: {
         compileMatcher,
