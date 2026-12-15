@@ -1775,14 +1775,35 @@ window.__ModuleLoader__.load({
       // 给定锚点，返回落在它那个 DOM 节点里的 range 下标。
       // 用 closest('[data-chat-node-key]') 对齐 node.key —— 同一段输出里同一个
       // 片段重复几十次时，只有节点身份能把它们分组，文本和累计下标都不行。
+      // 第一遍按 key 精确对齐（最内层节点）；一个都没对上时退回"锚点元素包含该
+      // 文本节点"——pickAnchorNode 可能选中与首个子节点 anchorSeq 相同的外层包装
+      // （turn-process），此时子节点 key 与锚点不同，但包含关系仍唯一，不会退化成
+      // "整窗第一条"。
       const anchorRanges = (anchor, ranges) => {
         if (anchor === null || typeof anchor !== 'object' || typeof anchor.nodeKey !== 'string') return [];
+        const elementOf = (range) => {
+          const container = range.startContainer;
+          if (container === null || container === undefined) return null;
+          return container.nodeType === 1 ? container : container.parentElement ?? null;
+        };
         const out = [];
+        const misses = [];
         for (let i = 0; i < ranges.length; i += 1) {
-          const container = ranges[i].startContainer;
-          const el = container !== null && container.nodeType === 1 ? container : container?.parentElement;
+          const el = elementOf(ranges[i]);
           const nodeEl = typeof el?.closest === 'function' ? el.closest('[data-chat-node-key]') : null;
           if (nodeEl !== null && nodeEl.dataset.chatNodeKey === anchor.nodeKey) out.push(i);
+          else if (el !== null) misses.push([i, el]);
+        }
+        if (out.length > 0 || misses.length === 0) return out;
+        const root = conversationScroller();
+        if (root === null) return out;
+        const holders = [];
+        for (const el of root.querySelectorAll('[data-chat-node-key]')) {
+          if (el.dataset.chatNodeKey === anchor.nodeKey) holders.push(el);
+        }
+        if (holders.length === 0) return out;
+        for (const [index, el] of misses) {
+          if (holders.some((holder) => holder.contains(el))) out.push(index);
         }
         return out;
       };
