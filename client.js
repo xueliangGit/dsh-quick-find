@@ -263,6 +263,37 @@ window.__ModuleLoader__.load({
       };
     }
 
+    /**
+     * 按已加载窗口把命中分三段。
+     * @param hits - `{ seq }[]`。
+     * @param from - 窗口首个 seq，未知传 null。
+     * @param to - 窗口末个 seq，未知传 null。
+     * @returns `{ inside, before, after, unknown }`。
+     */
+    function splitByWindow(hits, from, to) {
+      const inside = [];
+      const before = [];
+      const after = [];
+      const unknown = [];
+      const known = typeof from === 'number' && typeof to === 'number';
+      for (const hit of hits) {
+        if (!known || typeof hit.seq !== 'number') {
+          unknown.push(hit);
+        } else if (hit.seq < from) {
+          before.push(hit);
+        } else if (hit.seq > to) {
+          after.push(hit);
+        } else {
+          inside.push(hit);
+        }
+      }
+      const bySeq = (left, right) => left.seq - right.seq;
+      inside.sort(bySeq);
+      before.sort((left, right) => right.seq - left.seq);
+      after.sort(bySeq);
+      return { inside, before, after, unknown };
+    }
+
     function collectMatches(query) {
       const root = conversationScroller();
       if (root === null) return { status: 'no-session', ranges: [], truncated: false, total: 0 };
@@ -705,7 +736,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply,
-      __test: { compileMatcher, foldCase },
+      __test: { compileMatcher, foldCase, splitByWindow },
     };
   },
 });
