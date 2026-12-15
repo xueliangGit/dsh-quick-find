@@ -15,7 +15,7 @@
 - 工作目录：`/Users/xuxueliang/work/xxl/dsh-quick-find`（当前在 `master`）。开始前先建 worktree：
   `git worktree add ../dsh-quick-find-0.2.0 -b feat/universal-search`，所有任务在该 worktree 内完成。
 - 每个任务结束都 commit，信息用 `feat:`/`test:`/`docs:` 前缀。
-- 测试统一 `node --test test/`（Node 22 内置，不引第三方断言库）。
+- 测试统一 `node --test "test/*.test.mjs"`（Node 22 内置，不引第三方断言库）。注意 Node v22.22.1 不接受目录参数，写成 `node --test test/` 会报 `Cannot find module`。
 - 不新增运行时依赖；`package.json` 的 `dependencies` 保持为空对象。
 
 ## 文件结构
