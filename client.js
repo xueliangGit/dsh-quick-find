@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
         'global-summary': '历史 · {count} 条 / {ms}ms',
         'global-loading': '正在搜历史…',
         'global-failed': '历史检索不可用',
+        'global-host-missing': '宿主端未加载：请完全退出并重启应用（不是只刷新窗口）',
         'global-unsupported': '宿主版本不支持历史检索，请升级 DeepSeek Harness',
         'global-empty': '历史上没有匹配',
         'global-truncated': '仅显示前 {count} 条',
@@ -94,6 +95,7 @@ window.__ModuleLoader__.load({
         'global-summary': 'History · {count} / {ms}ms',
         'global-loading': 'Searching history…',
         'global-failed': 'History search unavailable',
+        'global-host-missing': 'Host half not loaded — quit and relaunch the app (a window reload is not enough)',
         'global-unsupported': 'This DeepSeek Harness version has no history search; please upgrade',
         'global-empty': 'No history match',
         'global-truncated': 'Showing first {count}',
@@ -640,12 +642,15 @@ window.__ModuleLoader__.load({
     /**
      * 全局检索失败要降级成哪一行提示。
      *
-     * 501 是宿主没装 `sessionQuery`（老版本），和 404/网络/超时不是同一件事：
-     * 前者要用户升级，后者只是这条链路暂时不可用。
+     * 三种失败要分开说，因为用户要做的事完全不同：
+     * 404 = 宿主的插件半没加载（路由不存在），提示重启应用；
+     * 501 = 宿主版本没有 `sessionQuery` 服务，要升级；
+     * 其他（500/网络/超时）= 这条链路暂时坏了，等一会儿再试。
      * @param statusCode - HTTP 状态码；网络错误、超时、解析失败都没有。
-     * @returns `'unsupported'`（宿主不支持）或 `'failed'`（不可用）。
+     * @returns `'host-missing'` / `'unsupported'` / `'failed'`。
      */
     function globalFailureStatus(statusCode) {
+      if (statusCode === 404) return 'host-missing';
       return statusCode === 501 ? 'unsupported' : 'failed';
     }
 
@@ -1355,6 +1360,9 @@ window.__ModuleLoader__.load({
         } else if (events.status === 'failed') {
           // 降级为一行提示：不展示原始错误，不影响已渲染层
           rows.push(note('failed', t('global-failed')));
+        } else if (events.status === 'host-missing') {
+          // 404：宿主端路由不存在，几乎总是"只刷新了窗口没重启进程"
+          rows.push(note('host-missing', t('global-host-missing')));
         } else if (events.status === 'unsupported') {
           // 501：宿主没有 sessionQuery，升级才有，和"暂时不可用"分开说
           rows.push(note('unsupported', t('global-unsupported')));
