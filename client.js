@@ -28,6 +28,9 @@ window.__ModuleLoader__.load({
     const LOAD_WATCHDOG_MS = 800;
     /** 上一页还在飞时，最多等它多久再补一次请求。 */
     const LOAD_IDLE_WAIT_MS = 600;
+    /** stalled 之后的有界复查：间隔与总时长。 */
+    const LOAD_RECHECK_MS = 200;
+    const LOAD_RECHECK_TOTAL_MS = 3000;
     /** 跨会话待查词留给重挂载实例的消费窗口，过后清掉避免下次启动误开。 */
     const PENDING_TTL_MS = 1500;
     const WORD_CHAR = /[\p{L}\p{N}_]/u;
@@ -66,6 +69,7 @@ window.__ModuleLoader__.load({
         'load-at-head': '已到最早',
         'group-other': '其他会话',
         'other-session': '其他会话',
+        'nav-failed': '无法切换到该会话',
       },
       en: {
         placeholder: 'Find in this conversation…',
@@ -99,6 +103,7 @@ window.__ModuleLoader__.load({
         'load-at-head': 'At start',
         'group-other': 'Other sessions',
         'other-session': 'Other session',
+        'nav-failed': 'Could not switch to that session',
       },
     };
 
@@ -420,6 +425,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 一次补历史尝试之后该做什么。纯判定，不碰 I/O，便于单测。
+     * @param before - 尝试前的窗口。
+     * @param after - 尝试后的窗口。
+     * @param seq - 目标 seq。
+     * @param busy - 尝试后宿主是否仍在翻页（`loadingOlder`）。
+     * @param attempt - 本次是第几次尝试（从 1 开始）。
+     * @returns `done` 目标已覆盖或窗口已前移；`retry` 宿主仍在翻页且还没重试过；
+     *          `slow` 宿主仍在翻页但重试额度用尽（交给有界复查）；
+     *          `stalled` 不忙也没进展。
+     */
+    function planLoad(before, after, seq, busy, attempt) {
+      if (loadProgress(before, after, seq) !== 'stalled') return 'done';
+      if (busy === true) return attempt <= 1 ? 'retry' : 'slow';
+      return 'stalled';
+    }
+
+    /**
      * 把任意存储值收敛成一份合法偏好。
      * @param raw - 已 `JSON.parse` 的值，或 `null`。
      * @returns `{ wholeWord, regex, includeTools, autoGlobal }`。
@@ -711,6 +733,8 @@ window.__ModuleLoader__.load({
       const inputRef = React.useRef(null);
       const urgentRef = React.useRef(false);
       const loadRef = React.useRef({ seq: null, promise: null });
+      const targetSnippetRef = React.useRef(null);
+      const pendingRef = React.useRef(0);
 
       indexRef.current = index;
 
@@ -718,11 +742,20 @@ window.__ModuleLoader__.load({
         const listener = () => setOpen(true);
         openListeners.add(listener);
         // 跨会话跳转把待查关键词塞进这个 key，重挂载时接手
-        const pending = window.sessionStorage.getItem(PENDING_KEY);
-        if (pending !== null && pending !== '') {
+        const raw = window.sessionStorage.getItem(PENDING_KEY);
+        if (raw !== null && raw !== '') {
           window.sessionStorage.removeItem(PENDING_KEY);
-          setQuery(pending);
-          setOpen(true);
+          let pending = raw;
+          try {
+            const parsed = JSON.parse(raw);
+            if (parsed !== null && typeof parsed === 'object' && typeof parsed.term === 'string') pending = parsed.term;
+          } catch (error) {
+            /* 老格式就是裸查询串 */
+          }
+          if (pending !== '') {
+            setQuery(pending);
+            setOpen(true);
+          }
         }
         return () => {
           openListeners.delete(listener);
@@ -764,7 +797,36 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (!open) return undefined;
         let cancelled = false;
-        const timer = window.setTimeout(() => {
+        let frame = 0;
+        let retried = false;
+        /**
+         * 补历史落地后优先定位到"用户点的那条"：用它的片段文本去认 range。
+         * 片段太短（<4 字符）或认不出来就退回第一个匹配。
+         */
+        const pickIndex = (ranges) => {
+          const target = targetSnippetRef.current;
+          if (typeof target !== 'string' || ranges.length === 0) return 0;
+          const longest = target
+            .split('…')
+            .map((part) => part.trim())
+            .sort((left, right) => right.length - left.length)[0];
+          const core = foldCase(typeof longest === 'string' ? longest : '');
+          if (core.length < 4) return 0;
+          const textOf = (range) => {
+            const node = range.startContainer;
+            return foldCase(typeof node?.nodeValue === 'string' ? node.nodeValue : '');
+          };
+          for (let at = 0; at < ranges.length; at += 1) {
+            if (textOf(ranges[at]).includes(core)) return at;
+          }
+          const head = core.slice(0, 16);
+          if (head.length < 4) return 0;
+          for (let at = 0; at < ranges.length; at += 1) {
+            if (textOf(ranges[at]).includes(head)) return at;
+          }
+          return 0;
+        };
+        const runSearch = () => {
           if (cancelled) return;
           const matcher = compileMatcher(query, { wholeWord: prefs.wholeWord, regex: prefs.regex });
           const root = conversationScroller();
@@ -809,13 +871,24 @@ window.__ModuleLoader__.load({
           }
           rangesRef.current = ranges;
           setLocal({ status: ranges.length === 0 ? (nodes.length === 0 ? 'empty' : 'none') : 'matches', total: ranges.length, truncated });
-          setIndex(0);
-          paintHighlights(ranges, 0);
-          if (ranges.length > 0) revealRange(ranges[0]);
-        }, SEARCH_DELAY_MS);
+          const pick = pickIndex(ranges);
+          setIndex(pick);
+          paintHighlights(ranges, pick);
+          if (ranges.length > 0) revealRange(ranges[pick]);
+          if (ranges.length === 0 && reloadTick > 0 && retried === false) {
+            // 补进来的历史可能还没 commit：下一帧再看一次，只补一次，避免空转
+            retried = true;
+            frame = window.requestAnimationFrame(() => {
+              frame = 0;
+              runSearch();
+            });
+          }
+        };
+        const timer = window.setTimeout(runSearch, SEARCH_DELAY_MS);
         return () => {
           cancelled = true;
           window.clearTimeout(timer);
+          if (frame !== 0) window.cancelAnimationFrame(frame);
         };
       }, [open, query, prefs.wholeWord, prefs.regex, reloadTick]);
 
@@ -857,6 +930,12 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // 换词或换会话后，上一条定位提示（到顶/卡住/切会话失败）不再成立
+      React.useEffect(() => {
+        setLoadState({ seq: null, status: 'idle' });
+        targetSnippetRef.current = null;
+      }, [query, sessionId]);
+
       // 其他会话：与会话内历史检索同一套开关（关掉"自动搜历史"就不再发请求）
       React.useEffect(() => {
         if (!open || prefs.autoGlobal !== true || query.trim().length < 2) {
@@ -871,15 +950,29 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         let cancelled = false;
         const timer = window.setTimeout(() => {
-          Promise.resolve(sessions.search(query, controller.signal))
+          let pending;
+          try {
+            pending = sessions.search(query, controller.signal);
+          } catch (error) {
+            if (!cancelled) setOthers([]);
+            return;
+          }
+          Promise.resolve(pending)
             .then((result) => {
               if (cancelled || controller.signal.aborted) return;
               const items = result?.ok === false ? [] : (result?.value?.items ?? []);
-              setOthers(
-                items.filter(
-                  (item) => typeof item?.sessionId === 'string' && item.sessionId !== '' && item.sessionId !== sessionId,
-                ),
-              );
+              // 同一会话只留第一条；有当前会话 id 时把它排除（hero 态读不到 id 就不排除）
+              const seen = new Set();
+              const unique = [];
+              for (const item of items) {
+                const id = item?.sessionId;
+                if (typeof id !== 'string' || id === '') continue;
+                if (typeof sessionId === 'string' && id === sessionId) continue;
+                if (seen.has(id)) continue;
+                seen.add(id);
+                unique.push(item);
+              }
+              setOthers(unique);
             })
             .catch(() => {
               if (!cancelled) setOthers([]);
@@ -967,10 +1060,40 @@ window.__ModuleLoader__.load({
           window.setTimeout(tick, 40);
         });
 
-      /** 发一次补历史请求（含"上一页还在飞"时的一次重试），返回进度判定。 */
+      /**
+       * 有界复查：宿主上一页还在飞时，no-op 的 loadThrough 不代表"到不了"。
+       * 每 200ms 看一眼窗口，最多 3s，一旦前移/覆盖就立刻算成功。
+       * @param seq - 目标 seq。
+       * @param before - 发起加载前的窗口（整个复查期都以它为准比较）。
+       * @returns `done` 或 `stalled`。
+       */
+      const recheckLoad = (seq, before) =>
+        new Promise((resolve) => {
+          const started = Date.now();
+          const tick = () => {
+            if (loadProgress(before, readWindow(), seq) !== 'stalled') {
+              resolve('done');
+              return;
+            }
+            if (Date.now() - started >= LOAD_RECHECK_TOTAL_MS) {
+              resolve('stalled');
+              return;
+            }
+            window.setTimeout(tick, LOAD_RECHECK_MS);
+          };
+          window.setTimeout(tick, LOAD_RECHECK_MS);
+        });
+
+      /**
+       * 发补历史请求：一次尝试 + 宿主忙时的一次重试，再交给有界复查。
+       * @param seq - 目标 seq。
+       * @returns `done` 或 `stalled`。
+       */
       const runLoad = (seq) => {
         const before = readWindow();
+        let attempts = 0;
         const attempt = () => {
+          attempts += 1;
           try {
             return Promise.resolve(typeof props.onLocate === 'function' ? props.onLocate(seq) : undefined).catch(
               () => undefined,
@@ -980,14 +1103,17 @@ window.__ModuleLoader__.load({
             return Promise.resolve();
           }
         };
+        const settle = () => planLoad(before, readWindow(), seq, readWindow().busy === true, attempts);
         return attempt()
           .then(() => {
-            if (loadProgress(before, readWindow(), seq) === 'covered') return 'covered';
-            if (readWindow().busy !== true) return loadProgress(before, readWindow(), seq);
+            const verdict = settle();
+            if (verdict !== 'retry') return verdict;
+            // 宿主正在翻页：等它落地后照同一目标再要一次；观感上的"较慢"由 800ms 看门狗接管
             return waitIdle(LOAD_IDLE_WAIT_MS)
               .then(attempt)
-              .then(() => loadProgress(before, readWindow(), seq));
+              .then(settle);
           })
+          .then((verdict) => (verdict === 'done' ? 'done' : recheckLoad(seq, before)))
           .catch(() => 'stalled');
       };
 
@@ -1028,32 +1154,49 @@ window.__ModuleLoader__.load({
 
       /** 切到别的会话，并把当前查询词带过去。 */
       const openOtherSession = (targetId, term) => {
+        // token 保证"连跳两次同词"时，先落地的那次不会删掉后写入的待查词
+        const token = pendingRef.current + 1;
+        pendingRef.current = token;
         try {
-          window.sessionStorage.setItem(PENDING_KEY, term);
+          window.sessionStorage.setItem(PENDING_KEY, JSON.stringify({ term, token }));
         } catch (error) {
           /* 带不上词也照常跳转 */
         }
+        let opened = false;
         if (typeof props.onOpenSession === 'function') {
           try {
-            props.onOpenSession(targetId);
+            opened = props.onOpenSession(targetId) === true;
           } catch (error) {
-            /* 跳转失败只留在原地 */
+            opened = false;
           }
         }
+        if (opened === false) setLoadState({ seq: null, status: 'nav-failed' });
         // 本实例通常不重挂载：本地直接沿用同一个词，pending 只给重挂载的实例兜底
         setQuery(term);
         setOpen(true);
         window.setTimeout(() => {
           try {
-            if (window.sessionStorage.getItem(PENDING_KEY) === term) window.sessionStorage.removeItem(PENDING_KEY);
+            const raw = window.sessionStorage.getItem(PENDING_KEY);
+            if (raw === null) return;
+            let stored = null;
+            try {
+              stored = JSON.parse(raw);
+            } catch (error) {
+              stored = null;
+            }
+            if (stored !== null && typeof stored === 'object' && stored.token === token) {
+              window.sessionStorage.removeItem(PENDING_KEY);
+            }
           } catch (error) {
             /* 清不掉也不影响使用 */
           }
         }, PENDING_TTL_MS);
       };
 
-      const openSeq = (seq) => {
+      const openSeq = (seq, snippet) => {
         setActiveSeq(seq);
+        // 记下点的那条长什么样，落地重跑后据此把视图落到它身上而不是整窗第一条
+        targetSnippetRef.current = typeof snippet === 'string' && snippet !== '' ? snippet : null;
         const action = locateAction(seq, readWindow());
         if (action === 'head') {
           setLoadState({ seq, status: 'head' });
@@ -1089,7 +1232,9 @@ window.__ModuleLoader__.load({
             ? t('load-head')
             : loadState.status === 'slow'
               ? t('load-slow')
-              : null;
+              : loadState.status === 'nav-failed'
+                ? t('nav-failed')
+                : null;
       const hint = loadHint !== null ? loadHint : localHint;
 
       const style = {
@@ -1179,7 +1324,7 @@ window.__ModuleLoader__.load({
                   'data-active': String(activeSeq === hit.seq),
                   disabled: loading,
                   title: hit.role + ' · #' + hit.seq,
-                  onClick: () => openSeq(hit.seq),
+                  onClick: () => openSeq(hit.seq, hit.snippet),
                 },
                 h('span', { className: 'dsh-find-seq' }, '#' + hit.seq),
                 snippetNode(hit),
@@ -1418,20 +1563,28 @@ window.__ModuleLoader__.load({
 
       // 切到别的会话：优先用 ui-workspace 的导航（宿主自己也是这么跳的），
       // 拿不到再退回 sessions 上可能存在的 open/select；全失败就留在原地。
+      // 返回值告诉查找条"跳转有没有发出去"，失败时要给一行提示而不是纯静默。
       const onOpenSession = (targetId) => {
-        if (typeof targetId !== 'string' || targetId === '') return;
+        if (typeof targetId !== 'string' || targetId === '') return false;
         try {
           const workspace = typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : undefined;
           if (typeof workspace?.openSession === 'function') {
             workspace.openSession(targetId);
-            return;
+            return true;
           }
           const sessions = getSessions();
-          if (typeof sessions?.open === 'function') sessions.open(targetId);
-          else if (typeof sessions?.select === 'function') sessions.select(targetId);
+          if (typeof sessions?.open === 'function') {
+            sessions.open(targetId);
+            return true;
+          }
+          if (typeof sessions?.select === 'function') {
+            sessions.select(targetId);
+            return true;
+          }
         } catch (error) {
           /* 跳转失败只留在原会话 */
         }
+        return false;
       };
 
       ctx.slots.inject('shell.overlay', () =>
@@ -1458,6 +1611,7 @@ window.__ModuleLoader__.load({
         windowFromSnapshot,
         locateAction,
         loadProgress,
+        planLoad,
         normalizePrefs,
         mergePrefs,
         segmentSnippet,

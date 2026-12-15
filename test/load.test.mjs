@@ -88,6 +88,29 @@ test('进度：加载前窗口未知、加载后有了窗口也算前进', async
   assert.equal(loadProgress({ from: null, to: null }, { from: 30, to: 200 }, 10), 'advanced')
 })
 
+test('状态机：目标被覆盖 → done（即使宿主还在翻页）', async () => {
+  const { planLoad } = await loadClient()
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 40, to: 200 }, 40, true, 1), 'done')
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 40, to: 200 }, 70, false, 1), 'done')
+})
+
+test('状态机：窗口前移但没覆盖 → done（已算前进，交给用户再点）', async () => {
+  const { planLoad } = await loadClient()
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 60, to: 200 }, 10, true, 1), 'done')
+})
+
+test('状态机：宿主仍在翻页 → retry，重试后仍然忙 → slow', async () => {
+  const { planLoad } = await loadClient()
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 100, to: 200 }, 10, true, 1), 'retry')
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 100, to: 200 }, 10, true, 2), 'slow')
+})
+
+test('状态机：不忙也没进展 → 复查，耗尽即 stalled', async () => {
+  const { planLoad } = await loadClient()
+  assert.equal(planLoad({ from: 100, to: 200 }, { from: 100, to: 200 }, 10, false, 1), 'stalled')
+  assert.equal(planLoad({ from: null, to: null }, { from: null, to: null }, 10, false, 2), 'stalled')
+})
+
 test('__test 导出只增不减', async () => {
   const api = await loadClient()
   for (const name of [
@@ -101,7 +124,7 @@ test('__test 导出只增不减', async () => {
   ]) {
     assert.equal(typeof api[name], 'function', 'missing ' + name)
   }
-  for (const name of ['windowFromSnapshot', 'locateAction', 'loadProgress']) {
+  for (const name of ['windowFromSnapshot', 'locateAction', 'loadProgress', 'planLoad']) {
     assert.equal(typeof api[name], 'function', 'missing ' + name)
   }
 })
