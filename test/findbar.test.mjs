@@ -86,3 +86,11 @@ test('全局层延迟：正则态彻底禁用历史检索', async () => {
   assert.equal(globalDelay({ urgent: true, autoGlobal: true, regex: true }), null)
   assert.equal(globalDelay({}), null)
 })
+
+test('全局层降级：501 说"宿主不支持"，其余一律"不可用"', async () => {
+  const { globalFailureStatus } = await loadClient()
+  assert.equal(globalFailureStatus(501), 'unsupported')
+  for (const statusCode of [400, 404, 500, 502, undefined, null]) {
+    assert.equal(globalFailureStatus(statusCode), 'failed')
+  }
+})

@@ -1,7 +1,7 @@
 {
   "name": "dsh-quick-find",
   "version": "0.2.0",
-  "description": "In-conversation find bar for DeepSeek Harness: press ⌘F inside a session to locate text you or the model said earlier — pure DOM matching, no model calls, no token cost.",
+  "description": "In-conversation find bar for DeepSeek Harness: press ⌘F inside a session to locate text you or the model said earlier — instant DOM matching, plus optional local history search that never calls a model and costs no tokens.",
   "type": "module",
   "engines": {
     "dsh": ">=0.3.0-rc.1 <0.4.0-0"
@@ -46,7 +46,6 @@
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
       "platform": "web",
-      "immediately": true,
       "inject": ["@deepseek-ai/dsh-client-ui-conversation"]
     }
   },

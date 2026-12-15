@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
         'global-summary': '历史 · {count} 条 / {ms}ms',
         'global-loading': '正在搜历史…',
         'global-failed': '历史检索不可用',
+        'global-unsupported': '宿主版本不支持历史检索，请升级 DeepSeek Harness',
         'global-empty': '历史上没有匹配',
         'global-truncated': '仅显示前 {count} 条',
         'global-literal-only': '历史检索仅支持字面量（关掉正则后再试）',
@@ -91,6 +92,7 @@ window.__ModuleLoader__.load({
         'global-summary': 'History · {count} / {ms}ms',
         'global-loading': 'Searching history…',
         'global-failed': 'History search unavailable',
+        'global-unsupported': 'This DeepSeek Harness version has no history search; please upgrade',
         'global-empty': 'No history match',
         'global-truncated': 'Showing first {count}',
         'global-literal-only': 'History search is literal only (turn regex off)',
@@ -630,6 +632,18 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 全局检索失败要降级成哪一行提示。
+     *
+     * 501 是宿主没装 `sessionQuery`（老版本），和 404/网络/超时不是同一件事：
+     * 前者要用户升级，后者只是这条链路暂时不可用。
+     * @param statusCode - HTTP 状态码；网络错误、超时、解析失败都没有。
+     * @returns `'unsupported'`（宿主不支持）或 `'failed'`（不可用）。
+     */
+    function globalFailureStatus(statusCode) {
+      return statusCode === 501 ? 'unsupported' : 'failed';
+    }
+
+    /**
      * 全局事件搜索：停顿 180ms 后发一次请求，输入变化即中止上一个。
      * 只在防抖回调里发请求；`manualTick` 变化（⌘Enter）时立刻发。
      * @param options - `{ sessionId, query, includeTools, wholeWord, regex, open, autoGlobal, manualTick, urgentRef }`。
@@ -669,7 +683,11 @@ window.__ModuleLoader__.load({
               signal: controller.signal,
             })
               .then((response) => {
-                if (!response.ok) throw new Error('HTTP ' + response.status);
+                if (!response.ok) {
+                  const failure = new Error('HTTP ' + response.status);
+                  failure.statusCode = response.status;
+                  throw failure;
+                }
                 return response.json();
               })
               .then((payload) => {
@@ -684,13 +702,13 @@ window.__ModuleLoader__.load({
                   elapsedMs: typeof payload?.elapsedMs === 'number' ? payload.elapsedMs : 0,
                 });
               })
-              .catch(() => {
+              .catch((error) => {
                 if (urgentRef !== undefined) urgentRef.current = false;
                 if (cancelled) return;
                 if (controller.signal.aborted && !timedOut) return;
                 if (watchdog !== null) window.clearTimeout(watchdog);
                 // 只在结果区降级，不抛给查找条
-                setState({ status: 'failed', hits: [], hasMore: false, elapsedMs: 0 });
+                setState({ status: globalFailureStatus(error?.statusCode), hits: [], hasMore: false, elapsedMs: 0 });
               });
           },
           delay,
@@ -1295,6 +1313,9 @@ window.__ModuleLoader__.load({
         } else if (events.status === 'failed') {
           // 降级为一行提示：不展示原始错误，不影响已渲染层
           rows.push(note('failed', t('global-failed')));
+        } else if (events.status === 'unsupported') {
+          // 501：宿主没有 sessionQuery，升级才有，和"暂时不可用"分开说
+          rows.push(note('unsupported', t('global-unsupported')));
         } else if (events.status === 'ready' && events.hits.length === 0) {
           rows.push(note('empty', t('global-empty')));
         } else {
@@ -1458,12 +1479,29 @@ window.__ModuleLoader__.load({
         return () => style.remove();
       }, 'session-find: styles');
 
-      let shortcutBound = false;
+      // 同一按键既可能走宿主快捷键分发、也可能走下面的兜底监听，别开两次
+      let lastOpenAt = 0;
+      const openOnce = () => {
+        const now = Date.now();
+        if (now - lastOpenAt < 120) return;
+        lastOpenAt = now;
+        requestOpen();
+      };
+
       const shortcuts = typeof ctx.get === 'function' ? ctx.get('shortcuts') : undefined;
       if (shortcuts !== undefined && shortcuts !== null && typeof shortcuts.register === 'function') {
         try {
           const defaults = {};
-          for (const runtime of RUNTIMES) defaults[runtime] = { code: 'KeyF', modifiers: ['primary'] };
+          for (const runtime of RUNTIMES) {
+            // Web 端宿主要过 `isWebBindingAllowed` 白名单：⌘F 没有修饰键余量、必然被拒，
+            // 所以 Web 用生态同款的 ⌘⌥F，桌面端仍吃 ⌘F。
+            // Web/Linux 的白名单只认三个固定组合，KeyF 一律不合法，故不声明默认值
+            // （声明了会让整个 register 抛错、连其他档位一起失效），留给用户在设置里自己录键。
+            if (runtime === 'web:linux') continue;
+            defaults[runtime] = runtime.startsWith('web:')
+              ? { code: 'KeyF', modifiers: ['primary', 'alt'] }
+              : { code: 'KeyF', modifiers: ['primary'] };
+          }
           ctx.effect(
             () =>
               shortcuts.register({
@@ -1472,30 +1510,32 @@ window.__ModuleLoader__.load({
                 aliases: ['find', 'search', '查找'],
                 defaults,
                 regions: ['page', 'editable', 'terminal'],
-                resolve: () => ({ status: 'handled', run: () => requestOpen() }),
+                // 弹窗打开时不抢键盘（宿主在 invoke/dispatch 里读 command.modals）
+                modals: [],
+                resolve: () => ({ status: 'handled', run: () => openOnce() }),
               }),
             'session-find: shortcut',
           );
-          shortcutBound = true;
         } catch (error) {
-          shortcutBound = false;
+          // 注册失败只影响"设置里可发现、可改键"，⌘F 永远由下面的兜底监听保证
         }
       }
 
-      if (!shortcutBound) {
-        ctx.effect(() => {
-          const onKeyDown = (event) => {
-            if (event.defaultPrevented) return;
-            if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-            if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'f') return;
-            event.preventDefault();
-            event.stopPropagation();
-            requestOpen();
-          };
-          document.addEventListener('keydown', onKeyDown, true);
-          return () => document.removeEventListener('keydown', onKeyDown, true);
-        }, 'session-find: keydown');
-      }
+      // ⌘F 兜底：无条件装。注册的那条是 ⌘⌥F（Web）或 ⌘F（桌面），
+      // 这里只认不带 alt/shift 的 ⌘F/Ctrl+F，所以改键改坏了也永远有一条能用；
+      // 与宿主分发重复触发同一个按键时由 openOnce 去重。
+      ctx.effect(() => {
+        const onKeyDown = (event) => {
+          if (event.defaultPrevented) return;
+          if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+          if (typeof event.key !== 'string' || event.key.toLowerCase() !== 'f') return;
+          event.preventDefault();
+          event.stopPropagation();
+          openOnce();
+        };
+        document.addEventListener('keydown', onKeyDown, true);
+        return () => document.removeEventListener('keydown', onKeyDown, true);
+      }, 'session-find: keydown');
 
       // sessionId 优先读 DOM 属性（宿主自己在 stop-shortcut 里也是这么读的），
       // 取不到再退回 uiSession 当前绑定的 key（hero/首页态 DOM 上没有该属性）。
@@ -1602,7 +1642,9 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'uiSession', 'sessions'],
+      // 只硬注入 slots：uiSession/sessions 都按需 `ctx.get()` 读，
+      // 硬注入会让查找条等这两个服务，缺一个就整块不加载（比少一项功能严重）。
+      inject: ['slots'],
       apply,
       __test: {
         compileMatcher,
@@ -1616,6 +1658,7 @@ window.__ModuleLoader__.load({
         mergePrefs,
         segmentSnippet,
         globalDelay,
+        globalFailureStatus,
       },
     };
   },

@@ -6,7 +6,7 @@
 
 **DeepSeek Harness（DSH）的会话内查找：在对话里按 ⌘F，直接定位到某句话。**
 
-纯前端匹配，不调模型、不发请求、不花 token —— 你要的是"快速定位"，它只做这一件事，做到够快、够轻。
+本地匹配，不调模型、不花 token —— 你要的是"快速定位"，它只做这一件事，做到够快、够轻。默认不发任何网络请求；开启历史检索后，仅向本机 `/api/dsh-quick-find/events` 发一次请求，不经模型。
 
 ```
 ┌─────────────────────────────────────────────┐
@@ -16,7 +16,7 @@
 
 - 输入即匹配，所有命中同时高亮，当前命中单独强调
 - `Enter` 下一个，`Shift+Enter` / `↑` 上一个，`↓` 下一个，命中处自动滚到视野中间
-- 走 DSH 原生快捷键系统：**设置 → 快捷键** 里能看到并改键
+- `⌘F` 始终可用；同时在 DSH 原生快捷键系统里注册了一条可改键的绑定（默认 `⌘⌥F`），能在**设置 → 快捷键**里看到并改键
 - 跟随明暗主题与界面语言（中文 / English）
 - 零配置、零构建：`client.js` 是全部界面逻辑，`index.js` 只加一条本地 HTTP 路由
 
@@ -117,11 +117,12 @@ git clone https://github.com/xueliangGit/dsh-quick-find.git
 
 | 操作 | 按键 / 入口 |
 |---|---|
-| 打开查找条 | `⌘F`（macOS）/ `Ctrl+F`（Windows、Linux） |
+| 打开查找条 | `⌘F`（macOS）/ `Ctrl+F`（Windows、Linux）——始终可用，不受改键影响 |
+| 可改键的绑定 | 默认 `⌘⌥F`；在设置 → 快捷键里改 |
 | 关闭 | `Esc`，或点 `✕` |
 | 下一个命中 | `Enter` / `↓` |
 | 上一个命中 | `Shift+Enter` / `↑` |
-| 改键 | 设置 → 快捷键 → 搜「查找会话内容」 |
+| 改键 | 设置 → 快捷键 → 搜「查找会话内容」（改的是那条 `⌘⌥F` 绑定） |
 
 - 也可以点**会话头部工具栏**里的放大镜按钮打开（不记得快捷键时用）。
 - 匹配**不区分大小写**（按当前 locale 做小写折叠）。
@@ -135,7 +136,7 @@ git clone https://github.com/xueliangGit/dsh-quick-find.git
 client.js  ──  window.__ModuleLoader__.load({ id, factory })
    │
    ├─ locale.register('session-find', DICTS)        中/英文案
-   ├─ shortcuts.register({ id: 'session.find' })    ⌘F，交给 DSH 快捷键系统
+   ├─ shortcuts.register({ id: 'session.find' })    ⌘⌥F（可改键），交给 DSH 快捷键系统；⌘F 由 keydown 兜底
    ├─ slots.register('shell.overlay',  order 200)   查找条（portal 到 body）
    └─ slots.register('conversation.session.header.utilities', order 90)  工具栏按钮
 ```
@@ -170,7 +171,7 @@ dsh-quick-find/
 ├── package.json        # name / exports / dsh.client / publishConfig
 ├── cordis.patch.yml    # bundle 插入的插件行
 ├── index.js            # host half：一条本地路由，转调 sessionQuery.filterEvents
-├── client.js           # client half：全部界面逻辑（约 1470 行，无构建步骤）
+├── client.js           # client half：全部界面逻辑（约 1650 行，无构建步骤）
 ├── README.md
 ├── CHANGELOG.md
 └── LICENSE
