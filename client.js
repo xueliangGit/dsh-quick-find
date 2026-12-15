@@ -19,6 +19,10 @@ window.__ModuleLoader__.load({
     const ACTIVE_HIGHLIGHT = 'dsh-quick-find-active';
     const MAX_MATCHES = 2000;
     const SEARCH_DELAY_MS = 90;
+    const DEBOUNCE_GLOBAL_MS = 180;
+    const ROUTE = '/api/dsh-quick-find/events';
+    const PREF_KEY = 'dsh-quick-find.prefs';
+    const WORD_CHAR = /[\p{L}\p{N}_]/u;
 
     const DICTS = {
       zh: {
@@ -185,6 +189,78 @@ window.__ModuleLoader__.load({
       if (element === null || !element.isConnected) return false;
       if (element.closest('[hidden]') !== null) return false;
       return element.getClientRects().length > 0;
+    }
+
+    /**
+     * 逐 UTF-16 单元小写化，保证下标与原文一一对应。
+     * @param text - 原文。
+     * @returns 等长的小写副本。
+     */
+    function foldCase(text) {
+      let out = '';
+      for (let index = 0; index < text.length; index += 1) {
+        const char = text[index];
+        const lower = char.toLowerCase();
+        out += lower.length === 1 ? lower : char;
+      }
+      return out;
+    }
+
+    /**
+     * 编译查询串。
+     * @param query - 用户输入。
+     * @param options - `{ wholeWord, regex }`。
+     * @returns `{ kind, error?, find(text, limit?) }`，`find` 返回 `[start, end][]`。
+     */
+    function compileMatcher(query, options) {
+      const wholeWord = options.wholeWord === true;
+      const trimmed = query.trim();
+      if (trimmed === '') return { kind: 'idle', find: () => [] };
+      if (options.regex === true) {
+        let pattern;
+        try {
+          pattern = new RegExp(trimmed, 'giu');
+        } catch (error) {
+          return { kind: 'error', error: String(error.message ?? error), find: () => [] };
+        }
+        return {
+          kind: 'regex',
+          find(text, limit = MAX_MATCHES) {
+            const hits = [];
+            pattern.lastIndex = 0;
+            let match = pattern.exec(text);
+            while (match !== null && hits.length < limit) {
+              const length = match[0].length;
+              if (length === 0) {
+                pattern.lastIndex += 1;
+              } else {
+                hits.push([match.index, match.index + length]);
+              }
+              match = pattern.exec(text);
+            }
+            return hits;
+          },
+        };
+      }
+      const needle = foldCase(trimmed);
+      return {
+        kind: 'literal',
+        find(text, limit = MAX_MATCHES) {
+          const hits = [];
+          const haystack = foldCase(text);
+          let from = 0;
+          while (hits.length < limit) {
+            const at = haystack.indexOf(needle, from);
+            if (at < 0) break;
+            const end = at + needle.length;
+            const leftOk = !wholeWord || at === 0 || !WORD_CHAR.test(text[at - 1]);
+            const rightOk = !wholeWord || end >= text.length || !WORD_CHAR.test(text[end]);
+            if (leftOk && rightOk) hits.push([at, end]);
+            from = at + Math.max(needle.length, 1);
+          }
+          return hits;
+        },
+      };
     }
 
     function collectMatches(query) {
@@ -629,6 +705,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply,
+      __test: { compileMatcher, foldCase },
     };
   },
 });
